@@ -79,7 +79,15 @@ async function gerarResposta({ systemPrompt, history = [], tools = [], shouldSto
     }
     for (const call of calls) {
       const tool = toolMap.get(call.name);
-      const output = tool ? await tool.invoke(call.args) : JSON.stringify({ ok: false, error: `Ferramenta ${call.name} inexistente.` });
+      let output;
+      try {
+        output = tool ? await tool.invoke(call.args) : JSON.stringify({ ok: false, error: `Ferramenta ${call.name} inexistente.` });
+      } catch (error) {
+        // Parametro fora do schema (ex.: lista vazia) derrubava a conversa inteira; volta para o modelo corrigir.
+        log("ai-client", "parametros_invalidos", { tool: call.name, args: call.args, erro: error.message });
+        usedTools.push({ name: call.name, input: call.args, ok: false, error: error.message });
+        output = JSON.stringify({ ok: false, error: `Parametros invalidos para ${call.name}. Confira os campos obrigatorios ou pergunte o que falta (ex.: qual servico).` });
+      }
       messages.push(new ToolMessage({ content: String(output), tool_call_id: call.id }));
     }
     if (typeof shouldStop === "function" && shouldStop()) {

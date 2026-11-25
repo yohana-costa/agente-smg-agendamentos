@@ -566,9 +566,11 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
       autorizado = { ...(autorizado || {}), nome: autorizado?.nome || "equipe", telefone: conversa.telefone, permissoes: { consultar: [...gestaoAgent.MODULOS], alterar } };
     }
     if (!autorizado) return null;
-    const ctx = { tenant, autorizado };
-    const tools = gestaoAgent.buildTools(ctx);
     const historicoGestao = await historico(conversaId);
+    // ultima fala da pessoa: o encaixe so sai quando ela respondeu sim ao resumo (ver criar_agendamento)
+    const ultimaFala = [...historicoGestao].reverse().find((m) => m.role === "user")?.content || "";
+    const ctx = { tenant, autorizado, ultimaFala };
+    const tools = gestaoAgent.buildTools(ctx);
     const gerarGestao = (extra = []) =>
       gerarResposta({
         systemPrompt: gestaoAgent.buildSystemPrompt({ tenant, autorizado, ferramentas: tools.map((t) => t.name), assistente }),

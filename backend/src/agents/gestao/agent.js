@@ -15,6 +15,12 @@ const { assistenteTools } = require("./assistente.tools");
 const MODULOS = ["agenda", "clientes", "servicos", "produtos", "equipe", "financeiro", "desempenho"];
 
 const reais = (v) => Math.round(Number(v || 0) * 100);
+// "Sim", "pode encaixar", "confirmo"... (audio chega com o prefixo da transcricao).
+const CONFIRMA = /^\s*(sim|s|pode|podes|confirm\w*|isso|ok|okay|beleza|blz|fechado|perfeito|certo|correto|manda|faz|claro|exato|positivo|com certeza)(?=$|[\s,.!;:])/i;
+function respondeuSim(fala) {
+  const t = String(fala || "").replace(/^\[[^\]]*\]:\s*/, "").trim();
+  return t.length <= 80 && (CONFIRMA.test(t) || /^\s*(👍|✅)/.test(t));
+}
 const MESES = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 
 function buildSystemPrompt({ tenant, autorizado, ferramentas, assistente = false }) {
@@ -32,6 +38,9 @@ function buildSystemPrompt({ tenant, autorizado, ferramentas, assistente = false
     "- Se a pessoa pedir algo que nao esta entre suas ferramentas, diga que este numero nao tem permissao ou que a acao nao esta disponivel pelo WhatsApp.",
     "- Cancelamentos: mostre a regra e o valor a devolver (consultar primeiro) e so execute com confirmacao.",
     "- Valores monetarios nas ferramentas sao em reais (ex.: 49.90). Respostas curtas, organizadas em listas quando util.",
+    `- "Minha agenda", "pra mim", "comigo" = o profissional com o nome de quem esta falando (${autorizado.nome}). Passe o NOME do profissional ou servico nas ferramentas (o sistema acha o id). Nunca peca ID, codigo ou nome completo a pessoa.`,
+    "- \"Abrir a agenda\" num dia de folga, dia fechado ou fora do expediente para colocar uma cliente = `criar_agendamento` com encaixe=true. Nao existe outra forma de abrir a agenda e o encaixe resolve. Mostre o resumo (cliente, servico, profissional, data e hora); quando a pessoa disser sim, chame `criar_agendamento` de novo com os mesmos campos mais encaixe=true e confirmado=true (sem confirmado=true o encaixe nao e criado). Nunca diga que nao ha horario.",
+    "- Se uma ferramenta der erro, resolva com as opcoes que ela devolveu ou pergunte em linguagem simples; nunca repasse termos tecnicos (id, sistema, parametro).",
     "",
     assistente
       ? "- Voce tambem e o assistente pessoal deste numero: ele recebe os avisos do estabelecimento. Responda direto sobre agenda, horarios vagos, cancelamentos, estoque e validade, materiais, clientes inativos/retorno/desistencias, vendas e faturamento (inclusive quedas), pagamentos pendentes e duvidas de clientes esperando resposta, sempre consultando as ferramentas. Se ele responder um aviso de duvida de cliente sem citar a mensagem, peca para responder segurando a mensagem da duvida."
@@ -87,8 +96,17 @@ function allTools(ctx) {
       schema: z.object({ servico_ids: z.array(z.string()).min(1), data: z.string(), profissional_id: z.string().optional() }),
       handler: async ({ servico_ids, data, profissional_id }) => {
         const r = await disponibilidade.listarHorarios({ tenantId, servicoIds: servico_ids, data, profissionalId: profissional_id });
-        const profissionais = r.profissionais.map((p) => ({ id: p.profissionalId, nome: p.nome, horarios: p.horarios }));
-        return { ok: true, data, profissionais, ...(profissionais.length ? {} : { aviso: "Nenhum profissional com horario livre nessa data para esses servicos." }) };
+        const MOTIVOS = { FOLGA_SEMANAL: "folga do profissional neste dia da semana", FECHADO_ROTINA: "estabelecimento fechado neste dia da semana", FECHADO_FORA_ROTINA: "dia fechado na agenda" };
+        const profissionais = r.profissionais.map((p) => ({ id: p.profissionalId, nome: p.nome, horarios: p.horarios, ...(p.motivo ? { fechado: MOTIVOS[p.motivo] || p.motivo } : {}) }));
+        const vazio = !profissionais.some((p) => p.horarios.length);
+        return {
+          ok: true,
+          data,
+          profissionais,
+          ...(vazio
+            ? { aviso: "Nenhum horario livre na agenda normal. Se a pessoa da equipe quer atender mesmo assim (abrir a agenda, folga, fora do expediente), use criar_agendamento com encaixe=true apos confirmar o resumo." }
+            : {}),
+        };
       },
     },
     {
@@ -96,7 +114,7 @@ function allTools(ctx) {
       acao: "alterar",
       name: "criar_agendamento",
       description:
-        "Cria agendamento manual. Cliente ja cadastrada: basta o nome (ou cliente_id). Cliente nova: precisa do telefone; nunca invente telefone, pergunte. pagamento: LOCAL (dinheiro/maquininha no local) ou LINK (envia link de pagamento ao cliente). encaixe=true forca horario com conflito.",
+        "Cria agendamento manual. Cliente ja cadastrada: basta o nome (ou cliente_id). Cliente nova: precisa do telefone; nunca invente telefone, pergunte. pagamento: LOCAL (dinheiro/maquininha no local) ou LINK (envia link de pagamento ao cliente). encaixe=true forca o horario mesmo com conflito, dia de folga, dia fechado ou fora do expediente (e assim que se \"abre a agenda\" para uma cliente).",
       schema: z.object({
         cliente_id: z.string().optional(),
         cliente_telefone: z.string().optional().describe("So digitos com DDD; deixe vazio se nao foi informado"),
@@ -107,6 +125,7 @@ function allTools(ctx) {
         hora: z.string(),
         pagamento: z.enum(["LOCAL", "LINK"]).default("LOCAL"),
         encaixe: z.boolean().optional(),
+        confirmado: z.boolean().optional().describe("Obrigatorio no encaixe: true quando a pessoa ja respondeu sim ao resumo do encaixe (na mensagem atual)"),
         observacoes: z.string().optional(),
       }),
       handler: async (i) => {
@@ -128,18 +147,53 @@ function allTools(ctx) {
           }
           clienteId = escolhido.id;
         }
-        const ag = await agendamentoService.criar({
-          tenantId,
-          origem: "MANUAL",
-          ...(clienteId ? { clienteId, telefoneCliente: i.cliente_telefone } : { cliente: { telefone: i.cliente_telefone, nome: i.cliente_nome } }),
-          servicoIds: i.servico_ids,
-          profissionalId: i.profissional_id,
-          data: i.data,
-          hora: i.hora,
-          pagamento: i.pagamento,
-          encaixe: Boolean(i.encaixe),
-          observacoes: i.observacoes,
-        });
+        // Mesmo pedido confirmado duas vezes nao vira dois horarios (teste de 25/11/2026: criou na fala e de novo no "sim").
+        if (clienteId) {
+          const { start, end } = dayRangeUtc(i.data, tz);
+          const mesmos = await prisma.agendamento.findMany({
+            where: { tenantId, clienteId, profissionalId: i.profissional_id, inicio: { gte: start, lt: end }, status: { notIn: ["CANCELADO"] } },
+            include: agendamentoService.INCLUDE_COMPLETO,
+          });
+          const igual = mesmos.map((a) => agendamentoService.serializar(a, tenant)).find((a) => a.hora === i.hora);
+          if (igual) return { ok: true, jaExistia: true, agendamento: resumoAg(igual) };
+        }
+        // Encaixe (abrir a agenda, folga, fora do expediente) so com o sim da pessoa a este resumo.
+        if (i.encaixe && !(i.confirmado && respondeuSim(ctx.ultimaFala))) {
+          const [prof, servs, cli] = await Promise.all([
+            prisma.profissional.findUnique({ where: { id: i.profissional_id }, select: { nome: true } }),
+            prisma.servico.findMany({ where: { id: { in: i.servico_ids } }, select: { nome: true } }),
+            clienteId ? prisma.cliente.findUnique({ where: { id: clienteId }, select: { nome: true } }) : null,
+          ]);
+          return {
+            ok: false,
+            precisaConfirmar: true,
+            resumo: { cliente: cli?.nome || i.cliente_nome, servicos: servs.map((s) => s.nome).join(" + "), profissional: prof?.nome, data: i.data, hora: i.hora },
+            proximoPasso: "Nada foi criado ainda. Mostre este resumo e pergunte se pode encaixar. Quando a pessoa responder sim, chame criar_agendamento com os mesmos campos e encaixe=true, confirmado=true; sem confirmado=true nunca sera criado.",
+          };
+        }
+        let ag;
+        try {
+          ag = await agendamentoService.criar({
+            tenantId,
+            origem: "MANUAL",
+            ...(clienteId ? { clienteId, telefoneCliente: i.cliente_telefone } : { cliente: { telefone: i.cliente_telefone, nome: i.cliente_nome } }),
+            servicoIds: i.servico_ids,
+            profissionalId: i.profissional_id,
+            data: i.data,
+            hora: i.hora,
+            pagamento: i.pagamento,
+            encaixe: Boolean(i.encaixe),
+            observacoes: i.observacoes,
+          });
+        } catch (error) {
+          if (!error.details?.requerEncaixe) throw error;
+          return {
+            ok: false,
+            error: "Horario fora da agenda normal.",
+            conflitos: error.details.conflitos.map((c) => c.descricao),
+            proximoPasso: "Explique o motivo em uma frase e pergunte se quer encaixar mesmo assim; com o sim, reenvie com encaixe=true.",
+          };
+        }
         return { ok: true, agendamento: resumoAg(ag) };
       },
     },
