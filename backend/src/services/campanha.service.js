@@ -1,0 +1,273 @@
+// Campanha de divulgacao pelo WhatsApp oficial (pedido da Dra. Barbara, Black Friday 26/11/2026).
+// 1) O assistente dispara o template de MARKETING aprovado ("Oi, {{1}}! ... Esta por ai?").
+// 2) A cliente responde: a janela de 24h abre e o sistema manda as mensagens de seguimento da
+//    campanha como texto livre, sem template, com uma pausa curta entre elas.
+// 3) A resposta seguinte (ex.: "rosto") vai para a IA, que ve a campanha no historico e o contexto.
+const prisma = require("../lib/prisma");
+const env = require("../config/env");
+const { normalizePhone, log } = require("../lib/helpers");
+const { dayRangeUtc } = require("../lib/time");
+const { sendMetaTemplate } = require("./whatsapp/providers");
+const { getAgenteConfig, obterConversa, registrarMensagem, enviarTexto } = require("./whatsapp/whatsapp.service");
+
+// Resposta ao template vale por 7 dias (a Meta manda a resposta da cliente a qualquer tempo).
+const VALIDADE_RESPOSTA_MS = 7 * 86400000;
+// Pausa entre as mensagens de seguimento (a Dra mandava uma em seguida da outra).
+const PAUSA_SEGUIMENTO_MS = Number(process.env.CAMPANHA_PAUSA_MS || 4000);
+// "Nao tenho interesse", "pare", "sair": nao manda a oferta; a IA responde com educacao.
+const RECUSA = /\b(n[aã]o\s+(tenho\s+)?interess|n[aã]o\s+quero|pare\b|parar\b|sair\b|remover|descadastr|n[aã]o\s+me\s+mand|bloque)/i;
+// Status do agendamento que conta como "passou" pela clinica.
+const ATENDIDA = ["CONCLUIDO", "EM_ATENDIMENTO", "CONFIRMADO"];
+
+const emAndamento = new Set(); // conversas recebendo o seguimento agora (a IA espera)
+
+function variantes(telefone) {
+  const d = normalizePhone(telefone);
+  const v = new Set([d]);
+  if (/^55\d{2}9\d{8}$/.test(d)) v.add(d.slice(0, 4) + d.slice(5));
+  if (/^55\d{2}\d{8}$/.test(d)) v.add(d.slice(0, 4) + "9" + d.slice(4));
+  return [...v];
+}
+
+// "MARIA DA SILVA" -> "Maria". Nome que nao parece nome (numero, vazio) volta vazio.
+function primeiroNome(nome) {
+  const p = String(nome || "").trim().split(/\s+/)[0] || "";
+  if (!/^\p{L}[\p{L}'-]{1,}$/u.test(p)) return "";
+  return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+}
+
+const semAcento = (v) => String(v || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
+async function acharCampanha(tenantId, nome) {
+  const ativas = await prisma.campanha.findMany({ where: { tenantId, ativa: true }, orderBy: { createdAt: "desc" } });
+  if (!ativas.length) return { erro: "Nenhuma campanha cadastrada para este estabelecimento." };
+  if (!nome) return ativas.length === 1 ? { campanha: ativas[0] } : { erro: `Qual campanha? Opcoes: ${ativas.map((c) => c.nome).join(", ")}` };
+  const alvo = semAcento(nome);
+  const c = ativas.find((x) => semAcento(x.nome) === alvo) || ativas.find((x) => semAcento(x.nome).includes(alvo) || alvo.includes(semAcento(x.nome)));
+  return c ? { campanha: c } : { erro: `Campanha "${nome}" nao encontrada. Opcoes: ${ativas.map((x) => x.nome).join(", ")}` };
+}
+
+/**
+ * Clientes que vao receber. Filtros (combinaveis):
+ * - atendidas_de/atendidas_ate (AAAA-MM-DD): passaram pela clinica no periodo (horario ja aconteceu);
+ * - nomes: so estas clientes;
+ * - todas: todo o cadastro com telefone.
+ * Fica de fora: sem telefone, sem nome, cadastro mesclado, numero da equipe e quem ja recebeu.
+ */
+async function publico(tenant, campanha, filtro = {}) {
+  const tenantId = tenant.id;
+  let ids = null;
+  if (filtro.atendidas_de || filtro.atendidas_ate) {
+    const de = dayRangeUtc(filtro.atendidas_de || filtro.atendidas_ate, tenant.timezone).start;
+    const ate = dayRangeUtc(filtro.atendidas_ate || filtro.atendidas_de, tenant.timezone).end;
+    const ags = await prisma.agendamento.findMany({
+      where: { tenantId, status: { in: ATENDIDA }, inicio: { gte: de, lt: new Date(Math.min(ate.getTime(), Date.now())) } },
+      select: { clienteId: true },
+    });
+    ids = [...new Set(ags.map((a) => a.clienteId).filter(Boolean))];
+  }
+  let clientes = await prisma.cliente.findMany({
+    where: { tenantId, mescladoEmId: null, telefone: { not: null }, ...(ids ? { id: { in: ids } } : {}) },
+    select: { id: true, nome: true, telefone: true },
+    orderBy: { nome: "asc" },
+  });
+  if (filtro.nomes?.length) {
+    const alvos = filtro.nomes.map(semAcento).filter(Boolean);
+    clientes = clientes.filter((c) => alvos.some((a) => semAcento(c.nome) === a || semAcento(c.nome).startsWith(a)));
+  } else if (!ids && !filtro.todas) {
+    return { erro: "Diga para quem: clientes atendidas num periodo (atendidas_de/atendidas_ate), nomes ou todas=true." };
+  }
+
+  const config = await getAgenteConfig(tenantId);
+  const equipe = new Set(
+    [...(config.alertasNumeros || []), ...(await prisma.numeroAutorizado.findMany({ where: { tenantId }, select: { telefone: true } })).map((n) => n.telefone)].flatMap(variantes)
+  );
+  const jaRecebeu = new Set(
+    (await prisma.campanhaEnvio.findMany({ where: { campanhaId: campanha.id, status: { not: "FALHOU" } }, select: { telefone: true } })).map((e) => e.telefone).flatMap(variantes)
+  );
+  const futuros = new Set(
+    (
+      await prisma.agendamento.findMany({
+        where: { tenantId, clienteId: { in: clientes.map((c) => c.id) }, status: { in: ["CONFIRMADO", "AGUARDANDO_PAGAMENTO"] }, inicio: { gt: new Date() } },
+        select: { clienteId: true },
+      })
+    ).map((a) => a.clienteId)
+  );
+
+  const vistos = new Set();
+  const lista = [];
+  const fora = { semNome: [], jaRecebeu: [], equipe: [] };
+  for (const c of clientes) {
+    const telefone = normalizePhone(c.telefone);
+    if (!/^\d{10,15}$/.test(telefone) || vistos.has(telefone)) continue;
+    vistos.add(telefone);
+    if (variantes(telefone).some((v) => equipe.has(v))) fora.equipe.push(c.nome);
+    else if (variantes(telefone).some((v) => jaRecebeu.has(v))) fora.jaRecebeu.push(c.nome);
+    else if (!primeiroNome(c.nome)) fora.semNome.push(c.nome || telefone);
+    else lista.push({ clienteId: c.id, nome: c.nome, primeiroNome: primeiroNome(c.nome), telefone, temHorarioMarcado: futuros.has(c.id) });
+  }
+  if (filtro.sem_horario_marcado) {
+    const comHorario = lista.filter((c) => c.temHorarioMarcado);
+    return { lista: lista.filter((c) => !c.temHorarioMarcado), fora: { ...fora, comHorarioMarcado: comHorario.map((c) => c.nome) } };
+  }
+  return { lista, fora };
+}
+
+/**
+ * Conta da Meta com pagamento pendente (erro 131042): a Meta aceita o envio e descarta depois, entao a
+ * campanha inteira falharia. Olha o ultimo template com retorno de entrega do estabelecimento.
+ */
+async function bloqueioMeta(tenantId) {
+  const ultimo = await prisma.mensagem.findFirst({
+    where: { conversa: { tenantId }, autor: "SISTEMA", statusEnvio: { not: null }, createdAt: { gt: new Date(Date.now() - 2 * 86400000) } },
+    orderBy: { createdAt: "desc" },
+    select: { statusEnvio: true, erroEnvio: true },
+  });
+  if (ultimo?.statusEnvio === "failed" && /131042|payment/i.test(ultimo.erroEnvio || "")) {
+    return "A conta do WhatsApp na Meta esta com pagamento pendente: nenhuma mensagem de modelo esta chegando nas clientes (lembretes tambem nao). Quem administra a conta precisa acertar o pagamento no Meta Business (Faturamento). Depois disso e so pedir de novo.";
+  }
+  return null;
+}
+
+/** Manda o template para cada cliente da lista, em sequencia. No fim avisa quem pediu (se houver). */
+async function disparar(tenant, campanha, lista, { avisarTelefone = null, disparadoPor = null } = {}) {
+  const config = await getAgenteConfig(tenant.id);
+  if (config.whatsappProvider !== "meta") throw new Error("Campanha so funciona no WhatsApp oficial (Meta).");
+  let enviados = 0;
+  const falhas = [];
+  for (const c of lista) {
+    let envio;
+    try {
+      envio = await prisma.campanhaEnvio.create({ data: { campanhaId: campanha.id, tenantId: tenant.id, clienteId: c.clienteId, nome: c.nome, telefone: c.telefone, disparadoPor } });
+    } catch (_e) {
+      // ja recebeu (ou falhou antes): tenta de novo so se tinha falhado
+      envio = await prisma.campanhaEnvio.findUnique({ where: { campanhaId_telefone: { campanhaId: campanha.id, telefone: c.telefone } } });
+      if (!envio || envio.status !== "FALHOU") continue;
+      await prisma.campanhaEnvio.update({ where: { id: envio.id }, data: { status: "ENVIADO", erro: null, entrega: null, enviadoEm: new Date(), disparadoPor } });
+    }
+    try {
+      if (env.whatsappDryRun) throw Object.assign(new Error("dry_run"), { dryRun: true });
+      const r = await sendMetaTemplate(config.whatsappConfig, { to: c.telefone, name: campanha.template, language: campanha.idioma, params: [c.primeiroNome] });
+      const conversa = await obterConversa(tenant.id, c.telefone, "ATENDIMENTO", { clienteId: c.clienteId });
+      await registrarMensagem(conversa, { autor: "SISTEMA", texto: campanha.textoTemplate.replace(/\{\{1\}\}/g, c.primeiroNome), externalId: r.externalId });
+      await prisma.campanhaEnvio.update({ where: { id: envio.id }, data: { externalId: r.externalId } });
+      enviados += 1;
+    } catch (error) {
+      await prisma.campanhaEnvio.update({ where: { id: envio.id }, data: { status: "FALHOU", erro: String(error.message).slice(0, 300) } });
+      falhas.push({ nome: c.nome, erro: error.message });
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  log("campanha", "disparo", { tenantId: tenant.id, campanha: campanha.nome, enviados, falhas: falhas.length });
+  if (avisarTelefone) {
+    const linhas = [`Campanha "${campanha.nome}": ${enviados} mensage${enviados === 1 ? "m enviada" : "ns enviadas"}.`];
+    if (falhas.length) linhas.push(`${falhas.length} não ${falhas.length === 1 ? "saiu" : "saíram"}: ${falhas.slice(0, 8).map((f) => f.nome).join(", ")}${falhas.length > 8 ? "..." : ""} (${falhas[0].erro}).`);
+    linhas.push("Quando cada cliente responder, o sistema manda as outras mensagens da campanha sozinho. Para ver quem recebeu e quem respondeu, me pergunte o resultado da campanha.");
+    await enviarTexto(tenant.id, avisarTelefone, linhas.join("\n\n"), { autor: "AGENTE", canal: "GESTAO" }).catch(() => {});
+  }
+  return { enviados, falhas };
+}
+
+/** Status de entrega da Meta (webhook) para o template da campanha. */
+async function registrarEntrega(evento) {
+  if (!evento.messageId || !evento.status) return;
+  const envio = await prisma.campanhaEnvio.findFirst({ where: { externalId: evento.messageId }, select: { id: true, entrega: true, status: true } });
+  if (!envio || envio.entrega === "failed") return;
+  const ordem = { sent: 1, delivered: 2, read: 3 };
+  const falhou = evento.status === "failed";
+  if (!falhou && (ordem[evento.status] || 0) <= (ordem[envio.entrega] || 0)) return;
+  await prisma.campanhaEnvio.update({
+    where: { id: envio.id },
+    data: { entrega: evento.status, ...(falhou && envio.status === "ENVIADO" ? { status: "FALHOU", erro: evento.erro || "a Meta nao entregou" } : {}) },
+  });
+}
+
+async function envioAguardandoResposta(tenantId, telefone) {
+  return prisma.campanhaEnvio.findFirst({
+    where: { tenantId, telefone: { in: variantes(telefone) }, status: "ENVIADO", enviadoEm: { gt: new Date(Date.now() - VALIDADE_RESPOSTA_MS) } },
+    include: { campanha: true },
+    orderBy: { enviadoEm: "desc" },
+  });
+}
+
+/**
+ * Cliente respondeu ao template: manda o seguimento (texto livre, a janela abriu agora).
+ * true = tratado aqui, a IA nao responde esta mensagem.
+ * agendarIa(conversaId) e chamado no fim se ela escreveu mais alguma coisa durante o seguimento.
+ */
+async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
+  if (conversa.canal !== "ATENDIMENTO") return false;
+  if (emAndamento.has(conversa.id)) return true; // a IA responde depois do seguimento
+  const envio = await envioAguardandoResposta(tenant.id, conversa.telefone);
+  if (!envio) return false;
+
+  // Recusa, ou a equipe ja esta conversando com ela: nao empurra a oferta.
+  const equipeFalando = await prisma.mensagem.findFirst({
+    where: { conversaId: conversa.id, autor: "HUMANO", createdAt: { gt: envio.enviadoEm } },
+    select: { id: true },
+  });
+  const recusou = RECUSA.test(String(texto || ""));
+  const semSeguimento = recusou || Boolean(equipeFalando) || !envio.campanha.seguimento.length;
+  const marcado = await prisma.campanhaEnvio.updateMany({
+    where: { id: envio.id, status: "ENVIADO" },
+    data: { status: semSeguimento ? "SEM_SEGUIMENTO" : "RESPONDEU", respondeuEm: new Date() },
+  });
+  if (!marcado.count) return false; // outra mensagem dela ja tratou
+  log("campanha", semSeguimento ? "resposta_sem_seguimento" : "resposta", { tenantId: tenant.id, conversaId: conversa.id, campanha: envio.campanha.nome, recusou });
+  if (semSeguimento) return false;
+
+  const inicio = new Date();
+  emAndamento.add(conversa.id);
+  (async () => {
+    try {
+      for (const [i, parte] of envio.campanha.seguimento.entries()) {
+        await new Promise((r) => setTimeout(r, i === 0 ? Math.min(PAUSA_SEGUIMENTO_MS, 2500) : PAUSA_SEGUIMENTO_MS));
+        await enviarTexto(tenant.id, conversa.telefone, parte, { autor: "AGENTE", clienteId: conversa.clienteId || envio.clienteId || undefined });
+      }
+    } catch (error) {
+      log("campanha", "seguimento_erro", { conversaId: conversa.id, erro: error.message });
+    } finally {
+      emAndamento.delete(conversa.id);
+    }
+    // ela escreveu mais alguma coisa enquanto o seguimento saia: a IA responde agora
+    const depois = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, autor: "CLIENTE", createdAt: { gt: inicio } }, select: { id: true } });
+    if (depois && agendarIa) agendarIa(conversa.id);
+  })();
+  return true;
+}
+
+/** Contexto da campanha para a IA, quando a cliente respondeu a uma campanha nos ultimos 7 dias. */
+async function contextoParaIa(tenantId, telefone) {
+  const envio = await prisma.campanhaEnvio.findFirst({
+    where: { tenantId, telefone: { in: variantes(telefone) }, status: { in: ["RESPONDEU", "SEM_SEGUIMENTO"] }, respondeuEm: { gt: new Date(Date.now() - VALIDADE_RESPOSTA_MS) } },
+    include: { campanha: true },
+    orderBy: { respondeuEm: "desc" },
+  });
+  if (!envio) return null;
+  const c = envio.campanha;
+  return [
+    `CAMPANHA "${c.nome}": esta cliente recebeu a nossa mensagem de divulgacao e respondeu. As mensagens da campanha estao no historico (foram enviadas pela clinica).`,
+    c.contexto ? `O que vale nesta campanha: ${c.contexto}` : "",
+    "Continue a conversa a partir da resposta dela, com o mesmo tom. Se ela perguntar valor ou condicao da promocao que nao esta aqui nem nos servicos, use consultar_equipe; nunca invente desconto.",
+    envio.status === "SEM_SEGUIMENTO" ? "Ela pode ter dito que nao tem interesse: se for isso, agradeca em uma frase e nao insista." : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function resultado(tenantId, campanhaId) {
+  const envios = await prisma.campanhaEnvio.findMany({ where: { tenantId, campanhaId }, orderBy: { enviadoEm: "asc" } });
+  const por = (f) => envios.filter(f);
+  const nomes = (l) => l.map((e) => e.nome);
+  return {
+    total: envios.length,
+    entregues: por((e) => ["delivered", "read"].includes(e.entrega)).length,
+    lidas: por((e) => e.entrega === "read").length,
+    aguardandoResposta: nomes(por((e) => e.status === "ENVIADO")),
+    responderam: nomes(por((e) => e.status === "RESPONDEU" || e.status === "SEM_SEGUIMENTO")),
+    naoQuiseram: nomes(por((e) => e.status === "SEM_SEGUIMENTO")),
+    falharam: por((e) => e.status === "FALHOU").map((e) => ({ nome: e.nome, erro: e.erro })),
+  };
+}
+
+module.exports = { acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, resultado, primeiroNome, emAndamento };

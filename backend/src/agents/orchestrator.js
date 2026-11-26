@@ -19,6 +19,7 @@ const alertas = require("../services/alertas.service");
 const gestaoAgent = require("./gestao/agent");
 const agendamentoService = require("../services/agendamento.service");
 const { BOTAO_CONFIRMAR, BOTAO_CANCELAR } = require("../services/whatsapp/templates-cliente");
+const campanhas = require("../services/campanha.service");
 
 const timers = new Map();
 const running = new Set();
@@ -383,11 +384,11 @@ async function espacarNome(texto, conversaId, nomeCompleto) {
 
 const AFIRMA_ENVIOU = /\b(enviei|mandei|foram (enviad|mandad|disparad)|foi (enviad|mandad|disparad)|(mensage(m|ns)|confirma[cç](ao|ão|oes|ões)) (j[aá] )?(enviad|mandad|disparad))/i;
 const AVISO_AFIRMOU_ENVIO =
-  "ATENCAO (interno): sua resposta dizia que mensagens foram enviadas, mas `enviar_confirmacao_clientes` NAO foi executada com sucesso nesta resposta: NADA foi enviado para as clientes. Se o pedido ja esta confirmado, chame `enviar_confirmacao_clientes` com confirmado=true agora e responda com a lista de enviados que ela devolver. Se falta confirmar, mostre a previa e pergunte. Nunca diga que enviou sem a ferramenta retornar ok.";
+  "ATENCAO (interno): sua resposta dizia que mensagens foram enviadas, mas `enviar_confirmacao_clientes` (ou `disparar_campanha`, para divulgacao) NAO foi executada com sucesso nesta resposta: NADA foi enviado para as clientes. Se o pedido ja esta confirmado, chame `enviar_confirmacao_clientes` com confirmado=true agora e responda com a lista de enviados que ela devolver. Se falta confirmar, mostre a previa e pergunte. Nunca diga que enviou sem a ferramenta retornar ok.";
 
 function afirmouEnviarSemFerramenta(r) {
   if (!AFIRMA_ENVIOU.test(String(r?.text || ""))) return false;
-  return !(r.usedTools || []).some((t) => t.ok && t.name === "enviar_confirmacao_clientes");
+  return !(r.usedTools || []).some((t) => t.ok && ["enviar_confirmacao_clientes", "disparar_campanha", "resultado_campanha"].includes(t.name));
 }
 
 async function processarConversa(conversaId, { simulacao = false } = {}) {
@@ -501,6 +502,9 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         !avisoEquipe.length &&
         (await querAgendarAgora(conversaId, ctx.textoDaCliente));
       const avisoLink = mandarLink ? [{ role: "system", content: AVISO_MANDAR_LINK(linkSite) }] : [];
+      // Cliente respondeu a uma campanha de divulgacao: a IA continua a conversa da oferta.
+      const textoCampanha = await campanhas.contextoParaIa(tenant.id, conversa.telefone);
+      if (textoCampanha) avisoLink.unshift({ role: "system", content: textoCampanha });
       const gerar = (extra = []) =>
         gerarResposta({
           systemPrompt,
@@ -715,6 +719,10 @@ async function processarEvento(tenant, config, evento) {
     await prisma.conversa.update({ where: { id: conversa.id }, data: { nomeContato: evento.profileName } });
   }
   await registrarMensagem(conversa, { autor: "CLIENTE", texto: evento.text, externalId: evento.messageId || null });
+  // Resposta ao template da campanha ("Esta por ai?"): o sistema manda o seguimento, a IA espera.
+  if (canal === "ATENDIMENTO" && (await campanhas.tratarResposta(tenant, conversa, evento.text, { agendarIa: (id) => agendar(id) }))) {
+    return { conversaId: conversa.id, campanha: true };
+  }
   if (canal === "ATENDIMENTO" && (await respostaAoLembrete(tenant, conversa, evento.text))) return { conversaId: conversa.id, respostaAoLembrete: true };
   agendar(conversa.id);
   return { conversaId: conversa.id, canal };

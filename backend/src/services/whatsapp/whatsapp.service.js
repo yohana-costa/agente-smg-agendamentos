@@ -91,6 +91,8 @@ const ORDEM_STATUS = { sent: 1, delivered: 2, read: 3 };
 // status fora de ordem (delivered depois de read) e ignorado.
 async function registrarStatusEnvio(tenantId, evento) {
   if (!evento.messageId || !evento.status) return { status: "ignorado" };
+  // entrega do template de campanha (a falha da Meta chega aqui, depois do envio aceito)
+  await require("../campanha.service").registrarEntrega(evento).catch(() => {});
   const msg = await prisma.mensagem.findFirst({
     where: { externalId: evento.messageId, conversa: { tenantId } },
     select: { id: true, statusEnvio: true },

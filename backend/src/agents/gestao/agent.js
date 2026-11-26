@@ -31,7 +31,8 @@ function buildSystemPrompt({ tenant, autorizado, ferramentas, assistente = false
     "",
     "Regras:",
     "- Use apenas dados retornados pelas ferramentas. Nunca invente numeros, nomes ou horarios.",
-    "- Nunca diga que enviou, mandou, marcou, bloqueou ou alterou algo sem a ferramenta ter retornado ok NESTA resposta. Mandar mensagem para clientes so com `enviar_confirmacao_clientes`; se ela nao estiver na lista de ferramentas, diga que isso nao esta disponivel por este numero.",
+    "- Nunca diga que enviou, mandou, marcou, bloqueou ou alterou algo sem a ferramenta ter retornado ok NESTA resposta. Mandar mensagem para clientes so com `enviar_confirmacao_clientes` (confirmacao de horario) ou `disparar_campanha` (divulgacao/promocao, ex.: Black Friday); se a ferramenta nao estiver na lista de ferramentas, diga que isso nao esta disponivel por este numero.",
+    "- Campanha de divulgacao: pergunta sobre como foi, quem recebeu ou quem respondeu = `resultado_campanha` (nunca `disparar_campanha`). `disparar_campanha` so quando a pessoa pede para mandar.",
     "- Toda pergunta sobre dados (agenda, estoque, validade, clientes, vendas, pagamentos, duvidas pendentes...) exige chamar a ferramenta correspondente NESTA resposta, mesmo que algo parecido ja tenha sido respondido antes. Nunca responda que nao ha nada sem ter consultado.",
     "- Nao termine as respostas com ofertas prontas como \"Posso ajudar em mais alguma coisa?\".",
     "- Para alterar dados, confirme o pedido em uma frase antes quando houver ambiguidade (ex.: qual profissional, qual cliente).",
@@ -310,6 +311,88 @@ function allTools(ctx) {
           else falharam.push({ cliente: rotulo(a), motivo: envio?.erro || "nao enviado" });
         }
         return { ok: true, enviados, falharam };
+      },
+    },
+    // ---------- campanha de divulgacao ----------
+    {
+      modulo: "clientes",
+      acao: "alterar",
+      name: "disparar_campanha",
+      description:
+        "Unica forma de mandar DIVULGACAO/PROMOCAO para as clientes (ex.: \"manda a da Black Friday para quem passou em novembro\"). Envia o modelo aprovado da campanha (\"Oi, Nome! ... Esta por ai?\"); quando a cliente responde, o sistema manda sozinho as outras mensagens da campanha. Publico: atendidas_de/atendidas_ate (passaram pela clinica no periodo), nomes, ou todas=true. Primeiro chame com confirmado=false para ver a lista e o custo, mostre e peca confirmacao; depois chame com confirmado=true com os MESMOS filtros, so quando a pessoa responder sim. Para saber como foi uma campanha ja enviada use resultado_campanha, nunca esta.",
+      schema: z.object({
+        campanha: z.string().optional().describe("Nome da campanha (vazio se so existe uma)"),
+        atendidas_de: z.string().optional().describe("AAAA-MM-DD: clientes que tiveram horario a partir deste dia"),
+        atendidas_ate: z.string().optional().describe("AAAA-MM-DD: ate este dia"),
+        nomes: z.array(z.string()).optional().describe("So estas clientes"),
+        todas: z.boolean().optional().describe("Todo o cadastro com telefone"),
+        sem_horario_marcado: z.boolean().optional().describe("Tirar quem ja tem horario marcado"),
+        confirmado: z.boolean(),
+      }),
+      handler: async ({ campanha: nome, confirmado, ...filtro }) => {
+        const campanhaService = require("../../services/campanha.service");
+        const achada = await campanhaService.acharCampanha(tenantId, nome);
+        if (achada.erro) return { ok: false, error: achada.erro };
+        const campanha = achada.campanha;
+        const bloqueio = await campanhaService.bloqueioMeta(tenantId);
+        if (bloqueio) return { ok: false, error: `NADA foi enviado. ${bloqueio}` };
+        const p = await campanhaService.publico(tenant, campanha, filtro);
+        if (p.erro) return { ok: false, error: p.erro };
+        const fora = Object.entries({
+          "ja receberam esta campanha": p.fora.jaRecebeu,
+          "sem nome no cadastro": p.fora.semNome,
+          "numero da equipe": p.fora.equipe,
+          "ja tem horario marcado": p.fora.comHorarioMarcado || [],
+        })
+          .filter(([, l]) => l.length)
+          .map(([motivo, l]) => `${l.length} ${motivo}`);
+        if (!p.lista.length) return { ok: true, enviados: 0, aviso: `Ninguem para receber com esse filtro.${fora.length ? ` Ficaram de fora: ${fora.join("; ")}.` : ""}` };
+        const custo = (p.lista.length * 0.35).toFixed(2).replace(".", ",");
+        // So dispara quando a ultima fala da pessoa e o "sim" a previa. Teste de 26/11/2026: "como foi a
+        // campanha?" fez o modelo chamar de novo com confirmado=true por causa do "sim" anterior.
+        const liberado = confirmado && respondeuSim(ctx.ultimaFala);
+        if (confirmado && !liberado) {
+          return { ok: false, error: "NADA foi enviado. Envio so acontece quando a pessoa responde sim a previa nesta mensagem. Se ela quer saber como foi, use resultado_campanha. Se quer enviar, mostre a previa (confirmado=false) e pergunte." };
+        }
+        if (!confirmado) {
+          return {
+            ok: false,
+            campanha: campanha.nome,
+            quantidade: p.lista.length,
+            clientes: p.lista.slice(0, 40).map((c) => `${c.nome}${c.temHorarioMarcado ? " (ja tem horario marcado)" : ""}`),
+            maisClientes: Math.max(0, p.lista.length - 40),
+            ficamDeFora: fora,
+            custoAproximado: `cerca de R$ ${custo} cobrados pela Meta (marketing, uns R$ 0,35 por cliente)`,
+            primeiraMensagem: campanha.textoTemplate.replace(/\{\{1\}\}/g, "[nome da cliente]"),
+            depoisQueEla_Responder: campanha.seguimento,
+            error: "Ainda NADA foi enviado. Mostre quantas clientes, alguns nomes, o custo e o texto, e peca confirmacao; depois chame de novo com confirmado=true e os mesmos filtros.",
+          };
+        }
+        // envio em segundo plano: no fim o assistente manda o resumo para quem pediu
+        setImmediate(() =>
+          campanhaService
+            .disparar(tenant, campanha, p.lista, { avisarTelefone: ctx.autorizado.telefone, disparadoPor: ctx.autorizado.nome })
+            .catch((e) => require("../../lib/helpers").log("campanha", "disparo_erro", { tenantId, erro: e.message }))
+        );
+        return {
+          ok: true,
+          campanha: campanha.nome,
+          enviando: p.lista.length,
+          aviso: `Envio iniciado para ${p.lista.length} clientes. Diga que esta enviando agora e que manda o resumo aqui quando terminar.`,
+        };
+      },
+    },
+    {
+      modulo: "clientes",
+      acao: "consultar",
+      name: "resultado_campanha",
+      description: "Resultado de uma campanha de divulgacao: quantas receberam, entregues, lidas, quem respondeu, quem nao quis e as que falharam.",
+      schema: z.object({ campanha: z.string().optional() }),
+      handler: async ({ campanha: nome }) => {
+        const campanhaService = require("../../services/campanha.service");
+        const achada = await campanhaService.acharCampanha(tenantId, nome);
+        if (achada.erro) return { ok: false, error: achada.erro };
+        return { ok: true, campanha: achada.campanha.nome, ...(await campanhaService.resultado(tenantId, achada.campanha.id)) };
       },
     },
     {

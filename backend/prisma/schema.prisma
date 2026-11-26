@@ -225,6 +225,7 @@ model Tenant {
   whatsappHistoricoBruto WhatsappHistoricoBruto[]
   materiais              Material[]
   alertas                Alerta[]
+  campanhas              Campanha[]
 }
 
 model Usuario {
@@ -1052,4 +1053,48 @@ model Alerta {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, createdAt])
+}
+
+// Campanha de divulgacao (pedido da Dra. Barbara, Black Friday 26/11/2026): o 1o contato vai por
+// template de MARKETING aprovado (janela de 24h fechada). Quando a cliente responde, a janela abre e
+// o sistema manda as mensagens de seguimento como texto livre, sem template. Depois a IA segue.
+model Campanha {
+  id            String   @id @default(cuid())
+  tenantId      String
+  nome          String
+  template      String // nome do template aprovado na Meta ({{1}} = primeiro nome da cliente)
+  idioma        String   @default("pt_BR")
+  textoTemplate String // corpo do template, para registrar no Atendimento igual ao que chegou
+  seguimento    String[] @default([]) // enviadas em ordem quando a cliente responde
+  contexto      String   @default("") // o que a IA precisa saber para continuar a conversa (promocoes, valores)
+  ativa         Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  tenant  Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  envios  CampanhaEnvio[]
+
+  @@unique([tenantId, nome])
+}
+
+model CampanhaEnvio {
+  id          String    @id @default(cuid())
+  campanhaId  String
+  tenantId    String
+  clienteId   String?
+  nome        String
+  telefone    String
+  // ENVIADO (template aceito) | FALHOU | RESPONDEU (seguimento enviado) | SEM_SEGUIMENTO (respondeu recusando ou com a equipe na conversa)
+  status      String    @default("ENVIADO")
+  entrega     String? // sent | delivered | read | failed (webhook da Meta)
+  erro        String?
+  externalId  String?
+  enviadoEm   DateTime  @default(now())
+  respondeuEm DateTime?
+  disparadoPor String?
+
+  campanha Campanha @relation(fields: [campanhaId], references: [id], onDelete: Cascade)
+
+  @@unique([campanhaId, telefone])
+  @@index([tenantId, telefone])
+  @@index([externalId])
 }
