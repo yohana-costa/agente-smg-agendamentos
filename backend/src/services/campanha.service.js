@@ -262,17 +262,23 @@ const NAO_QUER = new RegExp(
     /depois\s+(eu\s+)?(vejo|falo|te\s+chamo|penso|entro)/,
     /n[aã]o\s+(estou\s+|to\s+|tô\s+)?precis/,
     /obrigad[ao],?\s+(mas\s+)?n[aã]o/,
+    // 02/12 Cilene: "Não obrigada"
+    /^\s*n[aã]o\s*[,.!]*\s*(muito\s+)?(obrigad[ao]|valeu|grat[ao]|agrade[cç]o)/,
+    /\bdispenso\b/,
   ]
     .map((r) => r.source)
     .join("|"),
   "i"
 );
+const QUER_ALGO = /\b(quero|queria|quer[oi]a|agendar|marcar|vou\s+querer|gostaria)\b/i;
 const ENCERRAMENTO = "Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜";
 
 async function encerrarSeNaoQuer(tenant, conversa, texto) {
   if (conversa.canal !== "ATENDIMENTO") return false;
   const t = String(texto || "").trim();
   if (!t || t.length > 80 || t.includes("?") || !NAO_QUER.test(t)) return false;
+  // "Nao, obrigada por perguntar, quero o botox sim": tem interesse junto, a IA responde
+  if (QUER_ALGO.test(t) && !RECUSA.test(t)) return false;
   const envio = await envioRespondido(tenant.id, conversa.telefone);
   if (!envio) return false;
   const jaEncerrou = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, texto: ENCERRAMENTO, createdAt: { gt: envio.enviadoEm } }, select: { id: true } });
