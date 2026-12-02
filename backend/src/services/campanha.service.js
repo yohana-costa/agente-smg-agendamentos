@@ -271,16 +271,26 @@ const NAO_QUER = new RegExp(
   "i"
 );
 const QUER_ALGO = /\b(quero|queria|quer[oi]a|agendar|marcar|vou\s+querer|gostaria)\b/i;
+// So agradecimento de despedida: "Perfeito, obrigada!", "ok, muito obrigada 😊", "valeu".
+const SO_AGRADECE =
+  /^\s*((ok|okay|perfeito|certo|entendi|ah|t[aá]\s+bom|t[aá]|beleza|blz|show|[oó]timo|maravilha|combinado|imagina)\s*[,.!]*\s*)*(muito\s+)?(obrigad[ao]|valeu|grat[ao]|agrade[cç]o)(\s+(viu|mesmo|tamb[eé]m|pela\s+aten[cç][aã]o|por\s+tudo))*\s*[,.!]*\s*[\p{Extended_Pictographic}️‍\s]*$/iu;
 const ENCERRAMENTO = "Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜";
 
 async function encerrarSeNaoQuer(tenant, conversa, texto) {
   if (conversa.canal !== "ATENDIMENTO") return false;
   const t = String(texto || "").trim();
-  if (!t || t.length > 80 || t.includes("?") || !NAO_QUER.test(t)) return false;
-  // "Nao, obrigada por perguntar, quero o botox sim": tem interesse junto, a IA responde
-  if (QUER_ALGO.test(t) && !RECUSA.test(t)) return false;
+  if (!t || t.length > 80 || t.includes("?")) return false;
+  const naoQuer = NAO_QUER.test(t) && !(QUER_ALGO.test(t) && !RECUSA.test(t)); // "nao, obrigada... quero o botox" vai para a IA
+  const agradeceu = SO_AGRADECE.test(t);
+  if (!naoQuer && !agradeceu) return false;
   const envio = await envioRespondido(tenant.id, conversa.telefone);
   if (!envio) return false;
+  if (!naoQuer) {
+    // So agradeceu ("Perfeito, obrigada!"): encerra se a ultima fala nossa nao era uma pergunta
+    // (02/12 Ana Carolina: disse que nao conseguia agendar agora, agradeceu e a IA ofereceu mais promocao).
+    const ultima = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, autor: { in: ["AGENTE", "HUMANO"] } }, orderBy: { createdAt: "desc" }, select: { texto: true } });
+    if (!ultima || ultima.texto.includes("?")) return false;
+  }
   const jaEncerrou = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, texto: ENCERRAMENTO, createdAt: { gt: envio.enviadoEm } }, select: { id: true } });
   if (jaEncerrou) return false; // voltou a falar depois: a IA atende normalmente
   await prisma.campanhaEnvio.update({ where: { id: envio.id }, data: { status: "SEM_SEGUIMENTO" } });
