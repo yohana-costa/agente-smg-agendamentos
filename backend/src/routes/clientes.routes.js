@@ -26,9 +26,23 @@ router.get(
       tenantId,
       mescladoEmId: null,
       ...escopo(req),
-      ...(busca ? { OR: [{ nome: { contains: busca, mode: "insensitive" } }, ...(digits.length >= 3 ? [{ telefone: { contains: digits } }] : [])] } : {}),
     };
-    const clientes = await prisma.cliente.findMany({ where, orderBy: { nome: "asc" }, take: 2000 });
+    // Busca sem acento e por partes do nome em qualquer ordem ("barbara dom" acha "Bárbara Domingos",
+    // "ana silva" acha "Ana Paula da Silva"), ou pelo telefone. Pedido da Dra. Barbara 02/12/2026:
+    // nome digitado errado era dificil de achar com a busca exata.
+    const semAcento = (v) => String(v || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    const partes = semAcento(busca).split(/\s+/).filter((p) => p && /\D/.test(p));
+    let clientes = await prisma.cliente.findMany({ where, orderBy: { nome: "asc" }, take: busca ? 20000 : 2000 });
+    if (busca) {
+      clientes = clientes
+        .filter((c) => {
+          const nome = semAcento(c.nome);
+          const porNome = partes.length > 0 && partes.every((p) => nome.includes(p));
+          const porTelefone = digits.length >= 3 && String(c.telefone || "").includes(digits);
+          return porNome || porTelefone;
+        })
+        .slice(0, 2000);
+    }
     const seg = await metricas.segmentosClientes(tenantId, { profissionalId: req.auth.perfil === "PROFISSIONAL" ? req.auth.profissionalId : undefined });
     let lista = clientes.map((c) => ({ ...c, senhaHash: undefined, ...(seg.porCliente[c.id] || { segmento: "ATIVO" }) }));
     if (segmento) lista = lista.filter((c) => c.segmento === segmento);
