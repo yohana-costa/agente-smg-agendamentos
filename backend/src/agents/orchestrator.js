@@ -446,6 +446,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         escalonamento: null,
         pagamentoDisponivel,
         equipePassouValores,
+        simulacao,
         textoDaCliente: pendentesDaCliente.map((m) => m.texto).join("\n"),
       };
       ctx.cliente = conversa.clienteId ? await prisma.cliente.findUnique({ where: { id: conversa.clienteId } }) : null;
@@ -532,7 +533,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
       // A cliente mandou outra mensagem enquanto a resposta era gerada: essa resposta ja nasceu
       // velha (ex.: "De nada, tenha um otimo dia" depois de ela perguntar outra coisa). Descarta e
       // responde tudo junto na proxima rodada. So nao descarta se uma ferramenta ja mudou algo.
-      const mudouAlgo = (r.usedTools || []).some((t) => t.ok && ["criar_agendamento", "cancelar_agendamento", "reagendar_agendamento"].includes(t.name));
+      const mudouAlgo = (r.usedTools || []).some((t) => t.ok && ["criar_agendamento", "cancelar_agendamento", "reagendar_agendamento", "enviar_foto_promocao"].includes(t.name));
       if (!simulacao && !mudouAlgo && !ctx.escalonamento && ultimaDaCliente) {
         const nova = await prisma.mensagem.findFirst({ where: { conversaId, autor: "CLIENTE", createdAt: { gt: ultimaDaCliente.createdAt } }, select: { id: true } });
         if (nova) {

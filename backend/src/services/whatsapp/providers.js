@@ -62,6 +62,23 @@ async function sendMetaText(config, { to, text }) {
   return { provider: "meta", externalId: response.data?.messages?.[0]?.id || null };
 }
 
+// Foto por link publico (so com a janela de 24h aberta, como texto livre).
+async function sendMetaImage(config, { to, link, caption = "" }) {
+  const cfg = metaConfig(config);
+  const image = { link };
+  if (caption) image.caption = String(caption).slice(0, 1000);
+  const response = await axios.post(
+    `${cfg.graphBaseUrl}/${encodeURIComponent(cfg.phoneNumberId)}/messages`,
+    { messaging_product: "whatsapp", recipient_type: "individual", to: normalizePhone(to), type: "image", image },
+    { timeout: 30000, headers: { Authorization: `Bearer ${cfg.accessToken}`, "Content-Type": "application/json" }, validateStatus: () => true }
+  );
+  if (response.status < 200 || response.status >= 300) {
+    log("whatsapp.meta", "send_image.error", { status: response.status, data: response.data });
+    throw createAppError(response?.data?.error?.message || `Falha ao enviar foto via Meta (status ${response.status}).`, 502);
+  }
+  return { provider: "meta", externalId: response.data?.messages?.[0]?.id || null };
+}
+
 // Template aprovado (unico envio aceito pela Meta com a janela de 24h fechada).
 // params: textos das variaveis {{1}}, {{2}}... (sem quebra de linha: a Meta recusa).
 async function sendMetaTemplate(config, { to, name, language = "pt_BR", params = [] }) {
@@ -254,4 +271,4 @@ async function downloadMetaMedia(config, mediaId) {
   return { buffer: Buffer.from(bin.data), mimeType: meta.data.mime_type || bin.headers["content-type"] || "audio/ogg" };
 }
 
-module.exports = { sendUazapiText, sendMetaText, sendMetaTemplate, criarTemplateMeta, listarTemplatesMeta, parseUazapi, parseMeta, downloadUazapiMedia, downloadMetaMedia };
+module.exports = { sendUazapiText, sendMetaText, sendMetaImage, sendMetaTemplate, criarTemplateMeta, listarTemplatesMeta, parseUazapi, parseMeta, downloadUazapiMedia, downloadMetaMedia };

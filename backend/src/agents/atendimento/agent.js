@@ -742,6 +742,13 @@ function buildTools(ctx) {
       },
     },
     {
+      name: "enviar_foto_promocao",
+      description:
+        "Manda para a cliente a arte (foto) de uma promocao da campanha que ela respondeu. So existe quando ha campanha com fotos nesta conversa (veja o aviso de CAMPANHA). Uma chamada por promocao.",
+      schema: z.object({ promocao: z.string().describe("Nome da promocao, exatamente como aparece na lista de artes do aviso de CAMPANHA") }),
+      handler: async ({ promocao }) => require("../../services/campanha.service").enviarFoto(tenant, telefone, promocao, { simulacao: Boolean(ctx.simulacao) }),
+    },
+    {
       name: "consultar_equipe",
       description:
         "Leva uma pergunta ou pedido para a equipe (a doutora) responder: informacao que nao esta no sistema, pergunta clinica, pedido de agendamento sem pagamento online, reclamacao ou assunto fora de agendamentos. A equipe recebe a pergunta e a resposta volta para esta conversa como nota interna. Depois de chamar, NAO responda mais nada: a mensagem_cliente ja e enviada.",

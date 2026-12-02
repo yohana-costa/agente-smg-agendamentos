@@ -7,7 +7,7 @@ const prisma = require("../lib/prisma");
 const env = require("../config/env");
 const { normalizePhone, log } = require("../lib/helpers");
 const { dayRangeUtc } = require("../lib/time");
-const { sendMetaTemplate } = require("./whatsapp/providers");
+const { sendMetaTemplate, sendMetaImage } = require("./whatsapp/providers");
 const { getAgenteConfig, obterConversa, registrarMensagem, enviarTexto } = require("./whatsapp/whatsapp.service");
 
 // Resposta ao template vale por 7 dias (a Meta manda a resposta da cliente a qualquer tempo).
@@ -236,18 +236,60 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
   return true;
 }
 
-/** Contexto da campanha para a IA, quando a cliente respondeu a uma campanha nos ultimos 7 dias. */
-async function contextoParaIa(tenantId, telefone) {
-  const envio = await prisma.campanhaEnvio.findFirst({
+/** Campanha a que esta cliente respondeu nos ultimos 7 dias (ou null). */
+async function envioRespondido(tenantId, telefone) {
+  return prisma.campanhaEnvio.findFirst({
     where: { tenantId, telefone: { in: variantes(telefone) }, status: { in: ["RESPONDEU", "SEM_SEGUIMENTO"] }, respondeuEm: { gt: new Date(Date.now() - VALIDADE_RESPOSTA_MS) } },
     include: { campanha: true },
     orderBy: { respondeuEm: "desc" },
   });
+}
+
+const fotosDa = (campanha) => (Array.isArray(campanha?.fotos) ? campanha.fotos.filter((f) => f && f.nome && f.url) : []);
+
+/**
+ * Manda a arte de uma promocao da campanha (a cliente respondeu, a janela de 24h esta aberta).
+ * nome: o nome da promocao como esta em campanha.fotos (aceita parte do nome, sem acento).
+ */
+async function enviarFoto(tenant, telefone, nome, { simulacao = false } = {}) {
+  const envio = await envioRespondido(tenant.id, telefone);
+  const fotos = fotosDa(envio?.campanha);
+  if (!fotos.length) return { ok: false, error: "Nao ha fotos de promocao para esta conversa." };
+  const alvo = semAcento(nome);
+  const foto = fotos.find((f) => semAcento(f.nome) === alvo) || fotos.find((f) => semAcento(f.nome).includes(alvo) || alvo.includes(semAcento(f.nome)));
+  if (!foto) return { ok: false, error: `Foto nao encontrada. Opcoes: ${fotos.map((f) => f.nome).join(", ")}` };
+  const jaFoi = await prisma.mensagem.findFirst({
+    where: { conversa: { tenantId: tenant.id, telefone: { in: variantes(telefone) }, canal: "ATENDIMENTO" }, texto: `[Foto] ${foto.nome}`, createdAt: { gt: envio.enviadoEm } },
+    select: { id: true },
+  });
+  if (jaFoi) return { ok: true, aviso: `A foto de ${foto.nome} ja foi enviada nesta conversa; nao mande de novo.` };
+  let externalId = null;
+  if (!simulacao && !env.whatsappDryRun) {
+    const config = await getAgenteConfig(tenant.id);
+    if (config.whatsappProvider !== "meta") return { ok: false, error: "Envio de foto so no WhatsApp oficial." };
+    try {
+      externalId = (await sendMetaImage(config.whatsappConfig, { to: normalizePhone(telefone), link: foto.url, caption: foto.legenda || "" })).externalId;
+    } catch (error) {
+      return { ok: false, error: `A foto nao foi enviada (${error.message}). Descreva a promocao em texto.` };
+    }
+  }
+  const conversa = await obterConversa(tenant.id, normalizePhone(telefone), "ATENDIMENTO");
+  await registrarMensagem(conversa, { autor: "AGENTE", texto: `[Foto] ${foto.nome}`, externalId });
+  return { ok: true, enviada: foto.nome, mensagem: "Foto enviada. Responda com uma frase curta, sem repetir tudo o que esta na arte." };
+}
+
+/** Contexto da campanha para a IA, quando a cliente respondeu a uma campanha nos ultimos 7 dias. */
+async function contextoParaIa(tenantId, telefone) {
+  const envio = await envioRespondido(tenantId, telefone);
   if (!envio) return null;
   const c = envio.campanha;
+  const fotos = fotosDa(c);
   return [
     `CAMPANHA "${c.nome}": esta cliente recebeu a nossa mensagem de divulgacao e respondeu. As mensagens da campanha estao no historico (foram enviadas pela clinica).`,
     c.contexto ? `O que vale nesta campanha: ${c.contexto}` : "",
+    fotos.length
+      ? `Ha uma arte (foto) de cada promocao: ${fotos.map((f) => f.nome).join(", ")}. Quando for apresentar uma promocao, mande a arte dela com enviar_foto_promocao (uma por promocao, so as que combinam com o que ela quer; no maximo 3 de uma vez) e escreva so uma frase curta junto.`
+      : "",
     "Continue a conversa a partir da resposta dela, com o mesmo tom. Se ela perguntar valor ou condicao da promocao que nao esta aqui nem nos servicos, use consultar_equipe; nunca invente desconto.",
     envio.status === "SEM_SEGUIMENTO" ? "Ela pode ter dito que nao tem interesse: se for isso, agradeca em uma frase e nao insista." : "",
   ]
@@ -270,4 +312,4 @@ async function resultado(tenantId, campanhaId) {
   };
 }
 
-module.exports = { acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, resultado, primeiroNome, emAndamento };
+module.exports = { acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, enviarFoto, envioRespondido, resultado, primeiroNome, emAndamento };

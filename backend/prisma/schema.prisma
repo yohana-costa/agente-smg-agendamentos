@@ -1067,6 +1067,7 @@ model Campanha {
   textoTemplate String // corpo do template, para registrar no Atendimento igual ao que chegou
   seguimento    String[] @default([]) // enviadas em ordem quando a cliente responde
   contexto      String   @default("") // o que a IA precisa saber para continuar a conversa (promocoes, valores)
+  fotos         Json     @default("[]") // [{ nome, url, legenda }]: artes das promocoes que a IA pode mandar
   ativa         Boolean  @default(true)
   createdAt     DateTime @default(now())
 
