@@ -325,7 +325,7 @@ async function contextoParaIa(tenantId, telefone) {
       ? `Ha uma arte (foto) de cada promocao: ${fotos.map((f) => f.nome).join(", ")}. Quando for apresentar uma promocao, mande a arte dela com enviar_foto_promocao (uma por promocao, so as que combinam com o que ela quer; no maximo 3 de uma vez) e escreva so uma frase curta junto.`
       : "",
     "Se ela disser que nao quer nada agora, que nao pensa em nenhum procedimento, que vai ver depois ou so agradecer, ENCERRE com exatamente: \"Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜\" e nao ofereca mais nada (nem lista de tratamentos, nem horario). Se ela voltar a perguntar algo depois, ai sim responda.",
-    "Continue a conversa a partir da resposta dela, com o mesmo tom. Se ela perguntar valor ou condicao da promocao que nao esta aqui nem nos servicos, use consultar_equipe; nunca invente desconto.",
+    "Continue a conversa a partir da resposta dela, com o mesmo tom. Procedimento que NAO esta nas promocoes (ex.: massagens, depilacao, tratamentos capilares) tem o valor normal da lista de servicos: informe esse valor na hora, dizendo que ele nao entra na promocao da Black Friday. Nunca use consultar_equipe para um preco que esta na lista de servicos. So use consultar_equipe se ela perguntar algo que nao esta aqui nem nos servicos; nunca invente desconto.",
     envio.status === "SEM_SEGUIMENTO" ? "Ela pode ter dito que nao tem interesse: se for isso, agradeca em uma frase e nao insista." : "",
   ]
     .filter(Boolean)

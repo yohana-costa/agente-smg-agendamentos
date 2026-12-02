@@ -777,7 +777,7 @@ function buildTools(ctx) {
           if (!respondida) {
             return {
               ok: false,
-              error: `Ja tem uma pergunta esperando a doutora nesta conversa ("${conv.motivoEscalonamento || "consulta anterior"}"). NAO consulte de novo e NAO repita "um minutinho"/"vou confirmar". Responda a mensagem atual com o que voce sabe (servicos, promocoes, horarios). Se ela cobrar a resposta pendente, diga uma vez, com outras palavras, que a doutora ja recebeu e responde assim que puder.`,
+              error: `Ja tem uma pergunta esperando a doutora nesta conversa ("${conv.motivoEscalonamento || "consulta anterior"}"). NAO consulte de novo e NAO repita "um minutinho"/"vou confirmar". Responda a mensagem atual com o que voce sabe (servicos, promocoes, horarios). Se ela cobrar a resposta pendente e a resposta estiver na lista de servicos ou nas promocoes (ex.: preco de um procedimento), responda agora com o valor. So se nao estiver, diga uma vez, com outras palavras, que a doutora ja recebeu e responde assim que puder.`,
             };
           }
         }
