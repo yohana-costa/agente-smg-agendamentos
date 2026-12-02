@@ -16,6 +16,14 @@ const VALIDADE_RESPOSTA_MS = 7 * 86400000;
 const PAUSA_SEGUIMENTO_MS = Number(process.env.CAMPANHA_PAUSA_MS || 4000);
 // "Nao tenho interesse", "pare", "sair": nao manda a oferta; a IA responde com educacao.
 const RECUSA = /\b(n[aã]o\s+(tenho\s+)?interess|n[aã]o\s+quero|pare\b|parar\b|sair\b|remover|descadastr|n[aã]o\s+me\s+mand|bloque)/i;
+// Mensagem que e so cumprimento/confirmacao de presenca: "Boa tarde", "Sim estou", "Tudo sim e com vc?".
+const CUMPRIMENTO =
+  /^(?:\s*(?:oi+e?|ol[aá]|opa|bo[ma]\s+(?:dia|tarde|noite)|tudo|bem|bom|[oó]timo|certo|tranquilo|j[oó]ia|e|com|voc[eê]|vc|c|estou|estamos|to|t[oô]|sim|s|claro|pode|posso|podemos|falar|fala|mandar|manda|enviar|dizer|ok|okay|blz|beleza|aqui|por|a[ií]|presente|gra[cç]as|a|deus|obrigad[ao]|certeza|rs+|kk+|[\p{Extended_Pictographic}️‍]+)\s*)+$/iu;
+function soCumprimento(texto) {
+  const t = String(texto || "").toLowerCase().replace(/[!?.,;:…~*()"'-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!t) return true;
+  return t.length <= 60 && CUMPRIMENTO.test(t);
+}
 // Status do agendamento que conta como "passou" pela clinica.
 const ATENDIDA = ["CONCLUIDO", "EM_ATENDIMENTO", "CONFIRMADO"];
 
@@ -229,9 +237,11 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
     } finally {
       emAndamento.delete(conversa.id);
     }
-    // ela escreveu mais alguma coisa enquanto o seguimento saia: a IA responde agora
-    const depois = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, autor: "CLIENTE", createdAt: { gt: inicio } }, select: { id: true } });
-    if (depois && agendarIa) agendarIa(conversa.id);
+    // ela escreveu mais alguma coisa enquanto o seguimento saia: a IA responde agora, a nao ser que
+    // seja so cumprimento ("Sim estou", "Tudo sim e com vc?"). Nesse caso a pergunta do seguimento
+    // ("rosto ou corpo?") ja e a resposta, e a IA repetia a pergunta ou presumia "rosto" (02/12).
+    const depois = await prisma.mensagem.findMany({ where: { conversaId: conversa.id, autor: "CLIENTE", createdAt: { gt: inicio } }, select: { texto: true } });
+    if (depois.length && agendarIa && !depois.every((m) => soCumprimento(m.texto))) agendarIa(conversa.id);
   })();
   return true;
 }
@@ -241,8 +251,11 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
 const NAO_QUER = new RegExp(
   [
     RECUSA,
-    /n[aã]o\s+penso\s+em\s+nenhum/,
+    /n[aã]o\s+(penso|pensei|pensando|escolhi|estou\s+pensando|to\s+pensando)\s+(em\s+)?nenhum/,
     /^\s*nenhum[a]?\s*(no\s+momento|por\s+enquanto|agora)?\s*[.!]*\s*$/,
+    // 02/12 Bianca: "no momento nenhum" passava direto e a IA seguia oferecendo
+    /(no\s+momento|por\s+enquanto|agora|hoje|acho\s+que|por\s+ora)\s*,?\s*(n[aã]o\s*,?\s*)?nenhum/,
+    /^\s*(n[aã]o\s*,?\s*)?nenhum[a]?\s*,?\s*(n[aã]o|obrigad[ao]|rs|kk+)?\s*[.!]*\s*$/,
     /(^|\s)agora\s+n[aã]o/,
     /(por\s+enquanto|no\s+momento)\s+(eu\s+)?n[aã]o/,
     /vou\s+pensar/,
