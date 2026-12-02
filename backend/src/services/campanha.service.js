@@ -236,6 +236,40 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
   return true;
 }
 
+// Cliente que respondeu a campanha mas nao quer nada agora (pedido da Dra, 02/12/2026: Ana Torres
+// disse "Nao penso em nenhum" e a IA seguiu oferecendo). O sistema encerra com a frase da Dra, sem IA.
+const NAO_QUER = new RegExp(
+  [
+    RECUSA,
+    /n[aã]o\s+penso\s+em\s+nenhum/,
+    /^\s*nenhum[a]?\s*(no\s+momento|por\s+enquanto|agora)?\s*[.!]*\s*$/,
+    /(^|\s)agora\s+n[aã]o/,
+    /(por\s+enquanto|no\s+momento)\s+(eu\s+)?n[aã]o/,
+    /vou\s+pensar/,
+    /depois\s+(eu\s+)?(vejo|falo|te\s+chamo|penso|entro)/,
+    /n[aã]o\s+(estou\s+|to\s+|tô\s+)?precis/,
+    /obrigad[ao],?\s+(mas\s+)?n[aã]o/,
+  ]
+    .map((r) => r.source)
+    .join("|"),
+  "i"
+);
+const ENCERRAMENTO = "Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜";
+
+async function encerrarSeNaoQuer(tenant, conversa, texto) {
+  if (conversa.canal !== "ATENDIMENTO") return false;
+  const t = String(texto || "").trim();
+  if (!t || t.length > 80 || t.includes("?") || !NAO_QUER.test(t)) return false;
+  const envio = await envioRespondido(tenant.id, conversa.telefone);
+  if (!envio) return false;
+  const jaEncerrou = await prisma.mensagem.findFirst({ where: { conversaId: conversa.id, texto: ENCERRAMENTO, createdAt: { gt: envio.enviadoEm } }, select: { id: true } });
+  if (jaEncerrou) return false; // voltou a falar depois: a IA atende normalmente
+  await prisma.campanhaEnvio.update({ where: { id: envio.id }, data: { status: "SEM_SEGUIMENTO" } });
+  await enviarTexto(tenant.id, conversa.telefone, ENCERRAMENTO, { autor: "AGENTE", clienteId: conversa.clienteId || envio.clienteId || undefined });
+  log("campanha", "encerrada_nao_quer", { tenantId: tenant.id, conversaId: conversa.id });
+  return true;
+}
+
 /** Campanha a que esta cliente respondeu nos ultimos 7 dias (ou null). */
 async function envioRespondido(tenantId, telefone) {
   return prisma.campanhaEnvio.findFirst({
@@ -290,6 +324,7 @@ async function contextoParaIa(tenantId, telefone) {
     fotos.length
       ? `Ha uma arte (foto) de cada promocao: ${fotos.map((f) => f.nome).join(", ")}. Quando for apresentar uma promocao, mande a arte dela com enviar_foto_promocao (uma por promocao, so as que combinam com o que ela quer; no maximo 3 de uma vez) e escreva so uma frase curta junto.`
       : "",
+    "Se ela disser que nao quer nada agora, que nao pensa em nenhum procedimento, que vai ver depois ou so agradecer, ENCERRE com exatamente: \"Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜\" e nao ofereca mais nada (nem lista de tratamentos, nem horario). Se ela voltar a perguntar algo depois, ai sim responda.",
     "Continue a conversa a partir da resposta dela, com o mesmo tom. Se ela perguntar valor ou condicao da promocao que nao esta aqui nem nos servicos, use consultar_equipe; nunca invente desconto.",
     envio.status === "SEM_SEGUIMENTO" ? "Ela pode ter dito que nao tem interesse: se for isso, agradeca em uma frase e nao insista." : "",
   ]
@@ -312,4 +347,4 @@ async function resultado(tenantId, campanhaId) {
   };
 }
 
-module.exports = { acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, enviarFoto, envioRespondido, resultado, primeiroNome, emAndamento };
+module.exports = { encerrarSeNaoQuer, NAO_QUER, acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, enviarFoto, envioRespondido, resultado, primeiroNome, emAndamento };

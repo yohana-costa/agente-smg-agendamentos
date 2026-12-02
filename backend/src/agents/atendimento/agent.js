@@ -762,6 +762,25 @@ function buildTools(ctx) {
           .describe("Mensagem curta e natural para a cliente enquanto isso, ex.: \"Um minutinho, vou confirmar isso com a doutora.\" Nunca diga que vai transferir o atendimento."),
       }),
       handler: async ({ tipo, pergunta, mensagem_cliente }) => {
+        // Studio Bella 02/12/2026: a pausa da consulta acaba em minutos, a cliente escreve de novo e a IA
+        // consultava outra vez, mandando "Um minutinho, vou confirmar..." repetido. Uma pergunta por vez:
+        // enquanto a equipe nao responder (nota interna ou mensagem humana), nao consulta de novo.
+        const conv = await prisma.conversa.findUnique({
+          where: { tenantId_telefone_canal: { tenantId, telefone, canal: "ATENDIMENTO" } },
+          select: { id: true, escalonadoEm: true, motivoEscalonamento: true },
+        });
+        if (conv?.escalonadoEm && conv.escalonadoEm > new Date(Date.now() - 3 * 3600000)) {
+          const respondida = await prisma.mensagem.findFirst({
+            where: { conversaId: conv.id, createdAt: { gt: conv.escalonadoEm }, OR: [{ autor: "HUMANO" }, { texto: { startsWith: "[Nota interna]" } }] },
+            select: { id: true },
+          });
+          if (!respondida) {
+            return {
+              ok: false,
+              error: `Ja tem uma pergunta esperando a doutora nesta conversa ("${conv.motivoEscalonamento || "consulta anterior"}"). NAO consulte de novo e NAO repita "um minutinho"/"vou confirmar". Responda a mensagem atual com o que voce sabe (servicos, promocoes, horarios). Se ela cobrar a resposta pendente, diga uma vez, com outras palavras, que a doutora ja recebeu e responde assim que puder.`,
+            };
+          }
+        }
         ctx.escalonamento = { motivo: pergunta, tipo, mensagemCliente: mensagem_cliente };
         return { ok: true, mensagem: "Pergunta enviada para a equipe. Nao envie mais mensagens." };
       },

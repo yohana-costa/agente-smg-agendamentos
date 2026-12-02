@@ -204,6 +204,9 @@ const FRASES_PRONTAS = [
   /(consta|esta|está|aparece|cadastrad[oa]) no sistema/i,
 ];
 
+// Encerramento pedido pela Dra. Barbara para quem nao quer nada na campanha (02/12/2026): fica.
+const FRASES_PERMITIDAS = [/obrigad[ao] pela aten[cç][aã]o/i];
+
 function limparFrasesProntas(texto) {
   let emojis = 0;
   // "Aqui e a Helena, assistente virtual do Studio X" -> "Aqui e a Helena, do Studio X"
@@ -216,7 +219,7 @@ function limparFrasesProntas(texto) {
         .map((linha) =>
           linha
             .split(/(?<=[.!?])\s+/)
-            .filter((frase) => !FRASES_PRONTAS.some((re) => re.test(frase)))
+            .filter((frase) => FRASES_PERMITIDAS.some((re) => re.test(frase)) || !FRASES_PRONTAS.some((re) => re.test(frase)))
             .join(" ")
         )
         .filter((linha) => linha.trim())
@@ -724,6 +727,7 @@ async function processarEvento(tenant, config, evento) {
   if (canal === "ATENDIMENTO" && (await campanhas.tratarResposta(tenant, conversa, evento.text, { agendarIa: (id) => agendar(id) }))) {
     return { conversaId: conversa.id, campanha: true };
   }
+  if (canal === "ATENDIMENTO" && (await campanhas.encerrarSeNaoQuer(tenant, conversa, evento.text))) return { conversaId: conversa.id, campanha: "encerrada" };
   if (canal === "ATENDIMENTO" && (await respostaAoLembrete(tenant, conversa, evento.text))) return { conversaId: conversa.id, respostaAoLembrete: true };
   agendar(conversa.id);
   return { conversaId: conversa.id, canal };
