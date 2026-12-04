@@ -9,6 +9,7 @@ const events = require("../lib/events");
 const { gerarResposta } = require("../lib/ai-client");
 const { normalizePhone, log } = require("../lib/helpers");
 const { addMinutes, todayStr } = require("../lib/time");
+const { saudacaoDoHorario, outroDia, comSaudacao } = require("../lib/saudacao");
 const { getAgenteConfig, obterConversa, registrarMensagem, enviarTexto, registrarStatusEnvio } = require("../services/whatsapp/whatsapp.service");
 const { parseUazapi, parseMeta } = require("../services/whatsapp/providers");
 const { textoDaMidia } = require("../services/whatsapp/midia.service");
@@ -439,8 +440,12 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
       const pendentesDaCliente = await prisma.mensagem.findMany({
         where: { conversaId, autor: "CLIENTE", ...(ultimaFala ? { createdAt: { gt: ultimaFala.createdAt } } : {}) },
         orderBy: { createdAt: "asc" },
-        select: { texto: true },
+        select: { texto: true, createdAt: true },
       });
+      // Resposta num dia diferente da ultima mensagem da conversa: comeca com "Oi, bom dia" (pedido da
+      // Dra. Barbara, 04/12/2026). Sem fala anterior, vale o dia da primeira mensagem dela ainda sem resposta.
+      const saudar = outroDia(ultimaFala?.createdAt || pendentesDaCliente[0]?.createdAt, tenant.timezone);
+      const saudacao = saudar ? saudacaoDoHorario(tenant.timezone) : null;
       const ctx = {
         tenant,
         config,
@@ -509,6 +514,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
       // Cliente respondeu a uma campanha de divulgacao: a IA continua a conversa da oferta.
       const textoCampanha = await campanhas.contextoParaIa(tenant.id, conversa.telefone);
       if (textoCampanha) avisoLink.unshift({ role: "system", content: textoCampanha });
+      if (saudacao) avisoLink.push({ role: "system", content: `A ultima mensagem desta conversa foi em outro dia. Comece a resposta com "Oi, ${saudacao}!" e siga normalmente.` });
       const gerar = (extra = []) =>
         gerarResposta({
           systemPrompt,
@@ -550,6 +556,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         return { escalonado: true, motivo: ctx.escalonamento.motivo, usedTools: r.usedTools };
       }
       let texto = limparFrasesProntas(r.text);
+      if (saudacao) texto = comSaudacao(texto, saudacao);
       if (config.atendimentoAcolhedor) {
         texto = await espacarNome(texto, conversaId, ctx.cliente?.nome);
         // a IA ignorou o aviso: o link vai no fim (criar_agendamento ok ja mandou o link de pagamento)

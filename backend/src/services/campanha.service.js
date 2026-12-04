@@ -7,6 +7,7 @@ const prisma = require("../lib/prisma");
 const env = require("../config/env");
 const { normalizePhone, log } = require("../lib/helpers");
 const { dayRangeUtc } = require("../lib/time");
+const { saudacaoDoHorario, outroDia, comSaudacao } = require("../lib/saudacao");
 const { sendMetaTemplate, sendMetaImage } = require("./whatsapp/providers");
 const { getAgenteConfig, obterConversa, registrarMensagem, enviarTexto } = require("./whatsapp/whatsapp.service");
 
@@ -225,12 +226,15 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
   if (semSeguimento) return false;
 
   const inicio = new Date();
+  // respondeu o template num dia depois do envio: a primeira mensagem abre com "Oi, bom dia!"
+  const saudacao = outroDia(envio.enviadoEm, tenant.timezone, inicio) ? saudacaoDoHorario(tenant.timezone, inicio) : null;
   emAndamento.add(conversa.id);
   (async () => {
     try {
       for (const [i, parte] of envio.campanha.seguimento.entries()) {
         await new Promise((r) => setTimeout(r, i === 0 ? Math.min(PAUSA_SEGUIMENTO_MS, 2500) : PAUSA_SEGUIMENTO_MS));
-        await enviarTexto(tenant.id, conversa.telefone, parte, { autor: "AGENTE", clienteId: conversa.clienteId || envio.clienteId || undefined });
+        const texto = i === 0 && saudacao ? comSaudacao(parte, saudacao) : parte;
+        await enviarTexto(tenant.id, conversa.telefone, texto, { autor: "AGENTE", clienteId: conversa.clienteId || envio.clienteId || undefined });
       }
     } catch (error) {
       log("campanha", "seguimento_erro", { conversaId: conversa.id, erro: error.message });
