@@ -392,12 +392,19 @@ function buildTools(ctx) {
         });
         // Filtro por palavra (sem acento); sem resultado, devolve so as categorias para o
         // agente perguntar, em vez da lista inteira.
-        const termos = semAcento(busca).split(/\s+/).filter((t) => t.length >= 3);
+        // Sinonimos: "corte de cabelo" nao achava o servico "Corte" (categoria Capilar, descricao sem
+        // a palavra cabelo) e a IA dizia que a clinica nao fazia corte (Studio Bella, 17/12/2026).
+        const SINONIMOS = { cabelo: ["capilar", "corte", "escova"], cabelos: ["capilar", "corte", "escova"], unha: ["manicure", "pedicure", "nails"], unhas: ["manicure", "pedicure", "nails"], maos: ["manicure"], mao: ["manicure"], cortar: ["corte"] };
+        const base = semAcento(busca).split(/\s+/).filter((t) => t.length >= 3 && !["para", "com", "uma", "das", "dos", "fazer", "quero"].includes(t));
+        const termos = [...new Set(base.flatMap((t) => [t, ...(SINONIMOS[t] || [])]))];
+        const noNome = (s) => termos.some((t) => semAcento(s.nome).includes(t) || semAcento(s.nome).includes(t.replace(/s$/, "")));
         const servicos = termos.length
-          ? todos.filter((s) => {
-              const alvo = semAcento(`${s.nome} ${s.categoria || ""} ${s.descricao || ""}`);
-              return termos.some((t) => alvo.includes(t) || alvo.includes(t.replace(/s$/, "")));
-            })
+          ? todos
+              .filter((s) => {
+                const alvo = semAcento(`${s.nome} ${s.categoria || ""} ${s.descricao || ""}`);
+                return termos.some((t) => alvo.includes(t) || alvo.includes(t.replace(/s$/, "")));
+              })
+              .sort((a, b) => Number(noNome(b)) - Number(noNome(a)))
           : todos;
         if (termos.length && servicos.length === 0) {
           return { ok: true, servicos: [], aviso: "Nenhum servico com esse termo.", categorias: [...new Set(todos.map((s) => s.categoria).filter(Boolean))] };
