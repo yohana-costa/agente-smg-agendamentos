@@ -12,6 +12,8 @@ const { zonedParts, zonedToUtc, todayStr, WEEKDAY_NAMES, formatDateBr } = requir
 const { brl } = require("../../lib/helpers");
 
 const REGRAS = fs.readFileSync(path.join(__dirname, "prompt.md"), "utf8");
+// Atendimento consultivo (pedido do Joao/SMG para a Studio Bella, 16/12/2026): so com atendimentoAcolhedor.
+const CONSULTIVO = fs.readFileSync(path.join(__dirname, "prompt-consultivo.md"), "utf8");
 
 // Calendario pronto dos proximos dias: sem ele o modelo erra a conta de "sexta" -> data
 // (em 13/10/2026, uma terca, respondeu "sexta-feira, dia 14/10").
@@ -182,11 +184,16 @@ function buildSystemPrompt({ tenant, config, cliente, pagamentoDisponivel = true
     // nome e procedimento, com o link para agendar sozinha.
     apresentacao && inicioDeAtendimento
       ? [
-          `A cliente esta COMECANDO o atendimento agora. Se ela so cumprimentou, responda com a saudacao do horario ("${saudacaoDoHorario(agora.hour)}") seguida EXATAMENTE desta apresentacao do estabelecimento, sem trocar nomes nem palavras: "${apresentacao}"`,
+          `A cliente esta COMECANDO o atendimento agora. Se ela so cumprimentou${config.atendimentoAcolhedor ? " (sem citar nenhum procedimento, valor, area ou duvida)" : ""}, responda com a saudacao do horario ("${saudacaoDoHorario(agora.hour)}") seguida EXATAMENTE desta apresentacao do estabelecimento, sem trocar nomes nem palavras: "${apresentacao}"`,
           cliente
             ? `Ela ja e cliente cadastrada (${cliente.nome}): cumprimente pelo primeiro nome logo depois da saudacao e NAO peca o nome dela.`
             : "",
-          "Se ela ja disse o que quer, responda a pergunta e use da apresentacao so o que faltar.",
+          config.atendimentoAcolhedor
+            ? [
+                "Se ela perguntou como voce esta (\"tudo bem?\"), responda isso primeiro com carinho, logo depois da saudacao (ex.: \"Tudo bem sim, e por ai?\"), e so entao a apresentacao.",
+                "Se ela JA disse o que quer ou ja perguntou algo (valor, procedimento, area como \"maos e pes\" ou \"corpo\"): NAO use a apresentacao. Comece com a saudacao e uma frase curta de boas-vindas (ex.: \"Que bom ter voce aqui! 😊\") e siga o atendimento consultivo. Nunca coloque a apresentacao depois da resposta e nunca pergunte o procedimento que ela ja disse.",
+              ].join("\n")
+            : "Se ela ja disse o que quer, responda a pergunta e use da apresentacao so o que faltar.",
         ]
           .filter(Boolean)
           .join("\n")
@@ -208,6 +215,7 @@ function buildSystemPrompt({ tenant, config, cliente, pagamentoDisponivel = true
     "",
     REGRAS,
     "",
+    ...(config.atendimentoAcolhedor ? [CONSULTIVO, ""] : []),
     // So o historico nao bastou: a IA repetia o preco da lista por cima do que a doutora tinha passado.
     ...(falasDaEquipe.length
       ? [
@@ -746,7 +754,23 @@ function buildTools(ctx) {
       description:
         "Manda para a cliente a arte (foto) de uma promocao da campanha que ela respondeu. So existe quando ha campanha com fotos nesta conversa (veja o aviso de CAMPANHA). Uma chamada por promocao.",
       schema: z.object({ promocao: z.string().describe("Nome da promocao, exatamente como aparece na lista de artes do aviso de CAMPANHA") }),
-      handler: async ({ promocao }) => require("../../services/campanha.service").enviarFoto(tenant, telefone, promocao, { simulacao: Boolean(ctx.simulacao) }),
+      handler: async ({ promocao }) => {
+        // Atendimento consultivo (Joao/SMG, 16/12/2026): a arte nao sai so porque a cliente disse "rosto"
+        // ou "corpo". Ela so vai depois que essa promocao ja apareceu na conversa (a cliente citou ou a
+        // IA apresentou em texto e ela seguiu interessada).
+        if (ctx.config?.atendimentoAcolhedor) {
+          const conv = await prisma.conversa.findUnique({ where: { tenantId_telefone_canal: { tenantId, telefone, canal: "ATENDIMENTO" } }, select: { id: true } });
+          const recentes = conv
+            ? await prisma.mensagem.findMany({ where: { conversaId: conv.id, autor: { in: ["CLIENTE", "AGENTE", "HUMANO"] } }, orderBy: { createdAt: "desc" }, take: 8, select: { texto: true } })
+            : [];
+          const conversaTexto = semAcento(recentes.map((m) => (m.texto || "").startsWith("[Foto]") ? "" : m.texto).join(" ") + " " + (ctx.textoDaCliente || ""));
+          const palavras = semAcento(promocao).split(/[^a-z0-9]+/).filter((p) => p.length >= 4);
+          if (!palavras.some((p) => conversaTexto.includes(p))) {
+            return { ok: false, error: "Ainda nao mande a arte: primeiro entenda o que ela quer cuidar e o resultado que espera. Apresente a promocao em texto so quando combinar com o que ela contou; a arte vai depois, se ela mostrar interesse." };
+          }
+        }
+        return require("../../services/campanha.service").enviarFoto(tenant, telefone, promocao, { simulacao: Boolean(ctx.simulacao) });
+      },
     },
     {
       name: "consultar_equipe",

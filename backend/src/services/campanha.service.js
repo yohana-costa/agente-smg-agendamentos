@@ -216,10 +216,14 @@ async function tratarResposta(tenant, conversa, texto, { agendarIa } = {}) {
     select: { id: true },
   });
   const recusou = RECUSA.test(String(texto || ""));
-  const semSeguimento = recusou || Boolean(equipeFalando) || !envio.campanha.seguimento.length;
+  // Atendimento consultivo (Studio Bella, pedido do Joao/SMG em 16/12/2026): nada de despejar a oferta
+  // pronta na primeira resposta. A IA responde o cumprimento e puxa conversa, com o contexto da campanha.
+  const cfg = await prisma.agenteConfig.findUnique({ where: { tenantId: tenant.id }, select: { atendimentoAcolhedor: true } });
+  const conversaPelaIa = Boolean(cfg?.atendimentoAcolhedor) && !recusou && !equipeFalando;
+  const semSeguimento = recusou || Boolean(equipeFalando) || !envio.campanha.seguimento.length || conversaPelaIa;
   const marcado = await prisma.campanhaEnvio.updateMany({
     where: { id: envio.id, status: "ENVIADO" },
-    data: { status: semSeguimento ? "SEM_SEGUIMENTO" : "RESPONDEU", respondeuEm: new Date() },
+    data: { status: semSeguimento && !conversaPelaIa ? "SEM_SEGUIMENTO" : "RESPONDEU", respondeuEm: new Date() },
   });
   if (!marcado.count) return false; // outra mensagem dela ja tratou
   log("campanha", semSeguimento ? "resposta_sem_seguimento" : "resposta", { tenantId: tenant.id, conversaId: conversa.id, campanha: envio.campanha.nome, recusou });
@@ -355,7 +359,7 @@ async function contextoParaIa(tenantId, telefone) {
     `CAMPANHA "${c.nome}": esta cliente recebeu a nossa mensagem de divulgacao e respondeu. As mensagens da campanha estao no historico (foram enviadas pela clinica).`,
     c.contexto ? `O que vale nesta campanha: ${c.contexto}` : "",
     fotos.length
-      ? `Ha uma arte (foto) de cada promocao: ${fotos.map((f) => f.nome).join(", ")}. Quando for apresentar uma promocao, mande a arte dela com enviar_foto_promocao (uma por promocao, so as que combinam com o que ela quer; no maximo 3 de uma vez) e escreva so uma frase curta junto.`
+      ? `Ha uma arte (foto) de cada promocao: ${fotos.map((f) => f.nome).join(", ")}. So depois de entender o que ela quer (nunca na primeira resposta dela, nunca so porque ela citou uma palavra como "corpo" ou "rosto"), quando for apresentar uma promocao que combina, mande a arte dela com enviar_foto_promocao (uma por promocao, so as que combinam com o que ela quer; no maximo 3 de uma vez) e escreva so uma frase curta junto.`
       : "",
     "Se ela disser que nao quer nada agora, que nao pensa em nenhum procedimento, que vai ver depois ou so agradecer, ENCERRE com exatamente: \"Tá bom! Obrigada pela atenção, qualquer coisa estamos à disposição 💜\" e nao ofereca mais nada (nem lista de tratamentos, nem horario). Se ela voltar a perguntar algo depois, ai sim responda.",
     "Continue a conversa a partir da resposta dela, com o mesmo tom. Procedimento que NAO esta nas promocoes (ex.: massagens, depilacao, tratamentos capilares) tem o valor normal da lista de servicos: informe esse valor na hora, dizendo que ele nao entra na promocao da Black Friday. Nunca use consultar_equipe para um preco que esta na lista de servicos. So use consultar_equipe se ela perguntar algo que nao esta aqui nem nos servicos; nunca invente desconto.",

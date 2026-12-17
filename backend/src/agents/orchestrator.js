@@ -208,7 +208,7 @@ const FRASES_PRONTAS = [
 // Encerramento pedido pela Dra. Barbara para quem nao quer nada na campanha (02/12/2026): fica.
 const FRASES_PERMITIDAS = [/obrigad[ao] pela aten[cç][aã]o/i];
 
-function limparFrasesProntas(texto) {
+function limparFrasesProntas(texto, { maxEmojis = 1 } = {}) {
   let emojis = 0;
   // "Aqui e a Helena, assistente virtual do Studio X" -> "Aqui e a Helena, do Studio X"
   const paragrafos = String(texto || "")
@@ -227,10 +227,10 @@ function limparFrasesProntas(texto) {
         .join("\n")
     )
     .filter((par) => par.trim());
-  // no maximo 1 emoji por resposta
+  // no maximo 1 emoji por resposta (2 no atendimento consultivo, que espelha os emojis da cliente)
   return paragrafos
     .join("\n\n")
-    .replace(/\p{Extended_Pictographic}\uFE0F?/gu, (e) => (++emojis > 1 ? "" : e))
+    .replace(/\p{Extended_Pictographic}\uFE0F?/gu, (e) => (++emojis > maxEmojis ? "" : e))
     .replace(/[ \t]+\n/g, "\n")
     .replace(/ {2,}/g, " ")
     .trim();
@@ -555,7 +555,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         await escalar(conversa, ctx.escalonamento.motivo, { tenant, config, simulacao, tipo: ctx.escalonamento.tipo, mensagemCliente: ctx.escalonamento.mensagemCliente });
         return { escalonado: true, motivo: ctx.escalonamento.motivo, usedTools: r.usedTools };
       }
-      let texto = limparFrasesProntas(r.text);
+      let texto = limparFrasesProntas(r.text, { maxEmojis: config.atendimentoAcolhedor ? 2 : 1 });
       if (saudacao) texto = comSaudacao(texto, saudacao);
       if (config.atendimentoAcolhedor) {
         texto = await espacarNome(texto, conversaId, ctx.cliente?.nome);
