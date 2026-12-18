@@ -153,7 +153,7 @@ function apresentacaoConfigurada(config, linkSite, siteLiberado, { semPedidoDeNo
   return texto.replace(/\{link\}/gi, siteLiberado ? linkSite : "").replace(/\s+([.!?,])/g, "$1").trim();
 }
 
-function buildSystemPrompt({ tenant, config, cliente, pagamentoDisponivel = true, linkJaEnviado = false, mesCitado = null, falasDaEquipe = [], funcionamento = [], diasFechados = [], inicioDeAtendimento = false, textoRecenteDaCliente = "" }) {
+function buildSystemPrompt({ tenant, config, cliente, pagamentoDisponivel = true, linkJaEnviado = false, mesCitado = null, falasDaEquipe = [], funcionamento = [], diasFechados = [], inicioDeAtendimento = false, textoRecenteDaCliente = "", soCumprimentou = true }) {
   const hoje = todayStr(tenant.timezone);
   const agora = zonedParts(new Date(), tenant.timezone);
   const linkSite = `${env.publicAppUrl}/s/${tenant.slug}`;
@@ -182,7 +182,17 @@ function buildSystemPrompt({ tenant, config, cliente, pagamentoDisponivel = true
     `Tom de voz: ${config.personaTom}.`,
     // Pedido da Dra (10/11/2026): "Bom dia meninas" deve receber a apresentacao da clinica, pedindo
     // nome e procedimento, com o link para agendar sozinha.
-    apresentacao && inicioDeAtendimento
+    // Cliente chegou ja dizendo o que quer ("Oi, tudo bem? Fazem manutencao de alongamento em gel?"): a
+    // apresentacao NAO entra no prompt (o modelo a colava mesmo com a regra, 18/12/2026, pedido do Joao).
+    inicioDeAtendimento && config.atendimentoAcolhedor && !soCumprimentou
+      ? [
+          `A cliente esta COMECANDO o atendimento e JA DISSE O QUE QUER ou perguntou algo na primeira mensagem. Comece com a saudacao do horario ("${saudacaoDoHorario(agora.hour)}"), responda o "tudo bem?" dela se ela perguntou, e RESPONDA O QUE ELA PERGUNTOU (use as ferramentas: listar_servicos com a palavra do pedido, consultar_horarios...).`,
+          "NAO use texto de apresentacao da clinica e NAO pergunte qual procedimento ela procura (ela acabou de dizer). Se precisar de mais alguma coisa, faca UMA pergunta sobre o que falta.",
+          cliente ? `Ela ja e cliente cadastrada (${cliente.nome}): cumprimente pelo primeiro nome e NAO peca o nome dela.` : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : apresentacao && inicioDeAtendimento
       ? [
           `A cliente esta COMECANDO o atendimento agora. Se ela so cumprimentou${config.atendimentoAcolhedor ? " (sem citar nenhum procedimento, valor, area ou duvida)" : ""}, responda com a saudacao do horario ("${saudacaoDoHorario(agora.hour)}") seguida EXATAMENTE desta apresentacao do estabelecimento, sem trocar nomes nem palavras: "${apresentacao}"`,
           cliente

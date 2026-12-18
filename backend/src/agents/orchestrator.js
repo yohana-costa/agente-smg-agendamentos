@@ -208,6 +208,10 @@ const FRASES_PRONTAS = [
 // Encerramento pedido pela Dra. Barbara para quem nao quer nada na campanha (02/12/2026): fica.
 const FRASES_PERMITIDAS = [/obrigad[ao] pela aten[cç][aã]o/i];
 
+// "ok", "obrigada", "blz", "👍": reconhecimento que nao pede resposta (sem "sim", que pode responder pergunta).
+const semAcentoLower = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[!?.,;:…~*()"'-]+/g, " ").replace(/\s+/g, " ").trim();
+const RECONHECIMENTO = /^(?:\s*(?:ok+|okay|oks|blz|beleza|certo|certinho|combinado|fechado|entendi|entendido|perfeito|show|valeu|obrigad[ao]s?|obg|muito|brigad[ao]|agradeco|gracas|massa|joia|otimo|legal|ta bom|ta|tudo bem|tudo certo|[\p{Extended_Pictographic}️‍]+)\s*)+$/iu;
+
 function limparFrasesProntas(texto, { maxEmojis = 1 } = {}) {
   let emojis = 0;
   // "Aqui e a Helena, assistente virtual do Studio X" -> "Aqui e a Helena, do Studio X"
@@ -442,6 +446,15 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         orderBy: { createdAt: "asc" },
         select: { texto: true, createdAt: true },
       });
+      // So "ok"/"obrigada" depois que a equipe falou ou a IA avisou que a equipe continua: nao responde
+      // ("Imagina!" na Josefa, 18/12/2026, pedido do Joao). Nao vale para "sim" (pode ser resposta a pergunta).
+      if (config.atendimentoAcolhedor && pendentesDaCliente.length && RECONHECIMENTO.test(semAcentoLower(pendentesDaCliente.map((m) => m.texto).join(" ")))) {
+        const ultimaDaCasa = await prisma.mensagem.findFirst({ where: { conversaId, autor: { not: "CLIENTE" } }, orderBy: { createdAt: "desc" }, select: { autor: true, texto: true } });
+        if (ultimaDaCasa && (ultimaDaCasa.autor === "HUMANO" || (ultimaDaCasa.autor === "AGENTE" && /equipe j[aá] continua|vou confirmar (isso )?com/i.test(ultimaDaCasa.texto || "")))) {
+          log("agentes", "reconhecimento_sem_resposta", { conversaId });
+          return { ignorada: "reconhecimento" };
+        }
+      }
       // Resposta num dia diferente da ultima mensagem da conversa: comeca com "Oi, bom dia" (pedido da
       // Dra. Barbara, 04/12/2026). Sem fala anterior, vale o dia da primeira mensagem dela ainda sem resposta.
       const saudar = outroDia(ultimaFala?.createdAt || pendentesDaCliente[0]?.createdAt, tenant.timezone);
@@ -467,6 +480,7 @@ async function processarConversa(conversaId, { simulacao = false } = {}) {
         mesCitado: await mesCitadoNaConversa(conversaId),
         falasDaEquipe: falas,
         inicioDeAtendimento: await inicioDeAtendimento(conversaId),
+        soCumprimentou: campanhas.soCumprimento(ctx.textoDaCliente),
         // datas que a cliente escreveu nas ultimas 12h, com o dia da semana calculado (o calendario cobre so 14 dias)
         textoRecenteDaCliente: (
           await prisma.mensagem.findMany({

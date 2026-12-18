@@ -384,4 +384,4 @@ async function resultado(tenantId, campanhaId) {
   };
 }
 
-module.exports = { encerrarSeNaoQuer, NAO_QUER, acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, enviarFoto, envioRespondido, resultado, primeiroNome, emAndamento };
+module.exports = { encerrarSeNaoQuer, NAO_QUER, acharCampanha, bloqueioMeta, publico, disparar, registrarEntrega, tratarResposta, contextoParaIa, enviarFoto, envioRespondido, resultado, primeiroNome, emAndamento, soCumprimento };
