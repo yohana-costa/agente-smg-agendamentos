@@ -385,6 +385,7 @@ model Servico {
   tenant        Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   profissionais ServicoProfissional[]
   relacionados  ServicoProduto[]
+  materiais     ServicoMaterial[]
   itens         AgendamentoServico[]
   recompensas   Recompensa[]
 
@@ -492,6 +493,7 @@ model Agendamento {
   observacoes    String?
   iniciadoEm     DateTime?
   finalizadoEm   DateTime?
+  materiaisBaixadosEm DateTime? // estoque de materiais ja baixado por este atendimento (nao baixa duas vezes)
   duracaoValida  Boolean           @default(false) // entra na media de duracao real
   retornoSugerido DateTime?
   // Cliente confirmou presenca no lembrete (botao Confirmar ou resposta para a IA)
@@ -1015,8 +1017,22 @@ model Material {
 
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   movimentos MaterialMovimento[]
+  servicos   ServicoMaterial[]
 
   @@index([tenantId])
+}
+
+// Ficha de consumo: quanto de cada material o servico gasta por atendimento. Ao finalizar o
+// atendimento, o estoque de materiais baixa sozinho (pedido da Dra. Barbara, 18/12/2026).
+model ServicoMaterial {
+  servicoId  String
+  materialId String
+  quantidade Float  @default(1)
+
+  servico  Servico  @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+  material Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@id([servicoId, materialId])
 }
 
 model MaterialMovimento {

@@ -48,7 +48,7 @@ router.get(
     const { tenantId } = req.auth;
     const servicos = await prisma.servico.findMany({
       where: { tenantId },
-      include: { profissionais: { select: { profissionalId: true } }, relacionados: { select: { produtoId: true } } },
+      include: { profissionais: { select: { profissionalId: true } }, relacionados: { select: { produtoId: true } }, materiais: { select: { materialId: true, quantidade: true } } },
       orderBy: [{ categoria: "asc" }, { nome: "asc" }],
     });
     const medias = await mediasReais(tenantId);
@@ -58,6 +58,7 @@ router.get(
         ...s,
         profissionalIds: s.profissionais.map((p) => p.profissionalId),
         produtoIds: s.relacionados.map((r) => r.produtoId),
+        materiais: s.materiais.map((m) => ({ materialId: m.materialId, quantidade: m.quantidade })),
         profissionais: undefined,
         relacionados: undefined,
         duracaoRealMedia: medias[s.id]?.media ?? null,
@@ -76,7 +77,7 @@ router.get(
   })
 );
 
-async function vincular(tenantId, servicoId, { profissionalIds, produtoIds }) {
+async function vincular(tenantId, servicoId, { profissionalIds, produtoIds, materiais }) {
   if (Array.isArray(profissionalIds)) {
     const validos = await prisma.profissional.findMany({ where: { tenantId, id: { in: profissionalIds } }, select: { id: true } });
     // so tira e poe o que mudou: apagar tudo e recriar zerava a comissao da profissional no servico
@@ -88,6 +89,17 @@ async function vincular(tenantId, servicoId, { profissionalIds, produtoIds }) {
     const validos = await prisma.produto.findMany({ where: { tenantId, id: { in: produtoIds } }, select: { id: true } });
     await prisma.servicoProduto.deleteMany({ where: { servicoId } });
     if (validos.length) await prisma.servicoProduto.createMany({ data: validos.map((p) => ({ servicoId, produtoId: p.id })) });
+  }
+  // ficha de consumo: [{ materialId, quantidade }] substitui a lista inteira
+  if (Array.isArray(materiais)) {
+    const pedidos = materiais
+      .map((m) => ({ materialId: String(m?.materialId || ""), quantidade: Number(String(m?.quantidade ?? "").replace(",", ".")) }))
+      .filter((m) => m.materialId && Number.isFinite(m.quantidade) && m.quantidade > 0);
+    const validos = await prisma.material.findMany({ where: { tenantId, id: { in: pedidos.map((m) => m.materialId) } }, select: { id: true } });
+    const ok = new Set(validos.map((v) => v.id));
+    await prisma.servicoMaterial.deleteMany({ where: { servicoId } });
+    const linhas = pedidos.filter((m) => ok.has(m.materialId));
+    if (linhas.length) await prisma.servicoMaterial.createMany({ data: linhas.map((m) => ({ servicoId, ...m })), skipDuplicates: true });
   }
 }
 

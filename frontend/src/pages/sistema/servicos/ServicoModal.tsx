@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react'
-import { errorMessage, patch, post } from '../../../lib/api'
+import { useEffect, useState, type FormEvent } from 'react'
+import { errorMessage, get, patch, post } from '../../../lib/api'
 import { brl } from '../../../lib/format'
 import { ErrorBanner, Field, Modal, MoneyInput, Toggle } from '../../../components/ui'
 import type { ProfissionalRef, Produto, Servico } from '../../../types'
@@ -26,6 +26,14 @@ export default function ServicoModal({ servico, categorias, profissionais, produ
   const [profissionalIds, setProfissionalIds] = useState<string[]>(servico?.profissionalIds || (profissionais.length === 1 ? [profissionais[0].id] : []))
   const [produtoIds, setProdutoIds] = useState<string[]>(servico?.produtoIds || [])
   const [ativo, setAtivo] = useState(servico?.ativo ?? true)
+  // ficha de consumo (materiais gastos por atendimento)
+  const [materiaisDisp, setMateriaisDisp] = useState<{ id: string; nome: string; unidade: string; quantidade: number; ativo: boolean }[]>([])
+  const [consumo, setConsumo] = useState<{ materialId: string; quantidade: string }[]>(
+    (servico?.materiais || []).map((m) => ({ materialId: m.materialId, quantidade: String(m.quantidade).replace('.', ',') })),
+  )
+  useEffect(() => {
+    get<{ id: string; nome: string; unidade: string; quantidade: number; ativo: boolean }[]>('/materiais').then(setMateriaisDisp).catch(() => setMateriaisDisp([]))
+  }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -53,6 +61,9 @@ export default function ServicoModal({ servico, categorias, profissionais, produ
         ativo,
       }
       if (venderProdutos) body.produtoIds = produtoIds
+      body.materiais = consumo
+        .filter((c) => c.materialId && Number(c.quantidade.replace(',', '.')) > 0)
+        .map((c) => ({ materialId: c.materialId, quantidade: Number(c.quantidade.replace(',', '.')) }))
       if (servico) await patch(`/servicos/${servico.id}`, body)
       else await post('/servicos', body)
       onSaved(servico ? 'Serviço atualizado. O site já reflete a alteração.' : 'Serviço criado. Ele já aparece no site.')
@@ -165,6 +176,48 @@ export default function ServicoModal({ servico, categorias, profissionais, produ
             )}
           </Field>
         ) : null}
+
+        <Field label="Materiais usados por atendimento" hint="Ao finalizar o atendimento, o estoque de materiais baixa sozinho estas quantidades.">
+          {materiaisDisp.length ? (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {consumo.map((c, i) => {
+                const mat = materiaisDisp.find((m) => m.id === c.materialId)
+                return (
+                  <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <select value={c.materialId} onChange={(e) => setConsumo((l) => l.map((x, j) => (j === i ? { ...x, materialId: e.target.value } : x)))} style={{ flex: 1, minWidth: 0 }}>
+                      <option value="">Escolha o material</option>
+                      {materiaisDisp
+                        .filter((m) => m.ativo || m.id === c.materialId)
+                        .map((m) => (
+                          <option key={m.id} value={m.id} disabled={m.id !== c.materialId && consumo.some((x) => x.materialId === m.id)}>
+                            {m.nome}
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      inputMode="decimal"
+                      value={c.quantidade}
+                      onChange={(e) => setConsumo((l) => l.map((x, j) => (j === i ? { ...x, quantidade: e.target.value.replace(/[^0-9,.]/g, '') } : x)))}
+                      style={{ width: 80 }}
+                      aria-label="Quantidade por atendimento"
+                    />
+                    <span className="small muted" style={{ width: 28 }}>{mat?.unidade || ''}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConsumo((l) => l.filter((_, j) => j !== i))} aria-label="Remover material">
+                      Remover
+                    </button>
+                  </div>
+                )
+              })}
+              <div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConsumo((l) => [...l, { materialId: '', quantidade: '1' }])}>
+                  + Adicionar material
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="small muted">Nenhum material cadastrado. Cadastre em Serviços &gt; Materiais.</div>
+          )}
+        </Field>
 
         <Toggle checked={ativo} onChange={setAtivo} label={ativo ? 'Ativo: aparece no site e para o agente' : 'Inativo: não aparece no site nem para o agente'} />
         <ErrorBanner message={error} />

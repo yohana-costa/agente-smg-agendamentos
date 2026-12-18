@@ -387,6 +387,41 @@ async function criar(input) {
   return obterSerializado(tenantId, resultado.agendamento.id);
 }
 
+// Ficha de consumo dos servicos realizados -> saida no estoque de materiais (uma vez por atendimento).
+async function baixarMateriaisAgendamento(tenantId, agendamentoId) {
+  const marcado = await prisma.agendamento.updateMany({ where: { id: agendamentoId, tenantId, materiaisBaixadosEm: null }, data: { materiaisBaixadosEm: new Date() } });
+  if (!marcado.count) return [];
+  const ag = await prisma.agendamento.findUnique({
+    where: { id: agendamentoId },
+    include: { cliente: { select: { nome: true } }, servicos: { select: { servicoId: true, nome: true } } },
+  });
+  const servicoIds = ag.servicos.map((s) => s.servicoId).filter(Boolean);
+  if (!servicoIds.length) return [];
+  const fichas = await prisma.servicoMaterial.findMany({ where: { servicoId: { in: servicoIds } } });
+  const total = new Map();
+  for (const s of ag.servicos) for (const f of fichas.filter((x) => x.servicoId === s.servicoId)) total.set(f.materialId, (total.get(f.materialId) || 0) + f.quantidade);
+  const dia = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "America/Sao_Paulo" }).format(ag.inicio);
+  const baixados = [];
+  for (const [materialId, uso] of total) {
+    await prisma.$transaction(async (tx) => {
+      const m = await tx.material.findUnique({ where: { id: materialId } });
+      if (!m || m.tenantId !== tenantId) return;
+      const saldo = Math.max(0, Math.round((m.quantidade - uso) * 1000) / 1000);
+      const faltou = m.quantidade < uso;
+      await tx.materialMovimento.create({
+        data: {
+          tenantId, materialId, tipo: "SAIDA", quantidade: uso, saldo,
+          observacao: `Atendimento de ${ag.cliente?.nome || "cliente"} em ${dia} (${ag.servicos.map((s) => s.nome).join(" + ")})${faltou ? `: o estoque tinha so ${m.quantidade}, confira a contagem` : ""}`,
+          usuarioNome: "Baixa automatica",
+        },
+      });
+      await tx.material.update({ where: { id: materialId }, data: { quantidade: saldo } });
+      baixados.push({ material: m.nome, quantidade: uso, saldo });
+    });
+  }
+  return baixados;
+}
+
 async function baixarEstoqueAgendamento(agendamentoId) {
   const itens = await prisma.agendamentoProduto.findMany({ where: { agendamentoId, estoqueBaixado: false } });
   for (const item of itens) {
@@ -667,6 +702,7 @@ async function finalizar(tenantId, id, body = {}) {
     data: { status: "CONCLUIDO", finalizadoEm, duracaoValida, retornoSugerido },
   });
   await baixarEstoqueAgendamento(id);
+  await baixarMateriaisAgendamento(tenantId, id).catch((e) => log("agenda", "baixa_materiais_erro", { tenantId, id, erro: e.message }));
 
   const final = await obter(tenantId, id);
   const pago = final.pagamentos.filter((p) => p.status === "APROVADO").reduce((acc, p) => acc + p.valorBruto, 0);

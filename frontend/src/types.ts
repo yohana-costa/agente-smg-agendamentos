@@ -181,6 +181,8 @@ export interface Servico {
   ativo: boolean
   profissionalIds: string[]
   produtoIds: string[]
+  /** Ficha de consumo: material e quantidade gastos por atendimento (baixa automática ao finalizar). */
+  materiais?: { materialId: string; quantidade: number }[]
   duracaoRealMedia: number | null
   amostrasDuracaoReal: number
 }
